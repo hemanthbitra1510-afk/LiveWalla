@@ -71,7 +71,8 @@ const STEPS = [
         </ol>
         <p className="muted small" style={{ marginBottom: 0 }}>
           Press <strong>Download &amp; install</strong> below and you're done.
-          Once a camera is streaming, open <strong>Live View</strong> to watch it.
+          Once a camera is streaming, open <strong>Live View</strong> to watch it,
+          here or in the app's <strong>Live view</strong> tab.
         </p>
       </>
     ),
@@ -110,7 +111,8 @@ const VIEWER_STEPS = [
         </p>
         <p className="muted small" style={{ marginBottom: 0 }}>
           The <strong>Dashboard</strong> shows a quick overview of your sites
-          and cameras. That's it — you're ready to go! 🎉
+          and cameras. On a Windows PC you can also watch in the Live Walla
+          app — download it from the Dashboard. That's it — you're ready to go! 🎉
         </p>
       </>
     ),

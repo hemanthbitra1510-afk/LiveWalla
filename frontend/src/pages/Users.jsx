@@ -120,7 +120,7 @@ export default function Users() {
               <label className="form-label">Role</label>
               <select className="form-control" value={form.role} onChange={(e) => set('role', e.target.value)}>
                 <option value="viewer">Viewer — watch only</option>
-                <option value="manager">Manager — watch and edit</option>
+                <option value="manager">Manager — watch, add and edit</option>
                 <option value="owner">Owner — full control</option>
               </select>
             </div>

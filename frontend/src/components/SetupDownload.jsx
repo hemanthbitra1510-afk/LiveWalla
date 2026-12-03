@@ -26,21 +26,38 @@ export function DownloadButton({ label = 'Download setup app', ghost }) {
   )
 }
 
-/** Card for the dashboard — always available once signed in. */
-export function DownloadCard() {
+/**
+ * Card for the dashboard — always available once signed in. Viewers get the
+ * watching side only: the app's Live view shows the same cameras as here.
+ */
+export function DownloadCard({ viewer }) {
   return (
     <div className="card download-card">
       <div className="download-body">
         <div className="grow">
-          <h3 style={{ marginTop: 0 }}>Camera Setup app</h3>
-          <p className="muted small" style={{ marginTop: 0 }}>
-            Installs everything needed at a camera site and adds the camera to
-            your account automatically. Windows only.
-          </p>
-          <Steps />
+          {viewer ? (
+            <>
+              <h3 style={{ marginTop: 0 }}>Watch on your Windows PC</h3>
+              <p className="muted small" style={{ marginTop: 0, marginBottom: 0 }}>
+                Download the Live Walla app and sign in with this account: every
+                camera you can see here appears in its <strong>Live view</strong>.
+                Windows only.
+              </p>
+            </>
+          ) : (
+            <>
+              <h3 style={{ marginTop: 0 }}>Camera Setup app</h3>
+              <p className="muted small" style={{ marginTop: 0 }}>
+                Installs everything needed at a camera site and adds the camera to
+                your account automatically. Its <strong>Live view</strong> tab also
+                shows all your cameras, on any Windows PC. Windows only.
+              </p>
+              <Steps />
+            </>
+          )}
         </div>
         <div className="download-action">
-          <DownloadButton />
+          <DownloadButton label={viewer ? 'Download app' : undefined} />
           <div className="hint center" style={{ marginTop: 8 }}>{SETUP_NAME}</div>
         </div>
       </div>

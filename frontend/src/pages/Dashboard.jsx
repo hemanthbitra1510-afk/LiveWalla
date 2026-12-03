@@ -46,7 +46,7 @@ export default function Dashboard() {
         <div className="stat"><div className="n">{d?.users ?? 0}</div><div className="l">Users</div></div>
       </div>
 
-      {/* Viewers get the overview and the Sites card only. */}
+      {/* Viewers get the overview, the app download and the Sites card only. */}
       {!isViewer && <>
       {(!d || d.cameras === 0) && (
         <div className="card" style={{ marginTop: 18 }}>
@@ -55,15 +55,18 @@ export default function Dashboard() {
             Three steps to see your first camera live:
           </p>
           <ol className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 2 }}>
-            <li>Add a <Link to="/dvrs">recorder</Link> — the DVR/NVR or site PC that your cameras connect to.</li>
-            <li>Add your <Link to="/cameras">cameras</Link> under that recorder.</li>
-            <li>Run the <strong>NORIS Camera Setup</strong> tool on the site PC — it installs everything and starts the stream.</li>
+            <li>Download the <strong>Camera Setup app</strong> below and run it on the PC at your camera site.</li>
+            <li>Sign in, choose <strong>+ New site</strong>, enter the camera's details and press <strong>Set up and start</strong> — it adds the site and camera here for you.</li>
+            <li>Watch it in <Link to="/live">Live View</Link>, or in the app's <strong>Live view</strong> tab.</li>
           </ol>
         </div>
       )}
 
       <div style={{ marginTop: 18 }}><DownloadCard /></div>
       </>}
+
+      {/* Viewers can also watch in the desktop app, which opens on Live view. */}
+      {isViewer && <div style={{ marginTop: 18 }}><DownloadCard viewer /></div>}
 
       <div className="card" style={{ marginTop: 18 }}>
         <h3>Sites</h3>
