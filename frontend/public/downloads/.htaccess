@@ -1,0 +1,7 @@
+# Serve the installer as a download rather than trying to display it.
+AddType application/octet-stream .exe
+
+<Files "*.exe">
+    Require all granted
+    Header set Content-Disposition "attachment"
+</Files>

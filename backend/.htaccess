@@ -1,0 +1,15 @@
+RewriteEngine On
+
+# Pass the Authorization header through to PHP (needed for Bearer tokens)
+RewriteCond %{HTTP:Authorization} ^(.*)
+RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
+
+# Route everything that isn't a real file to index.php
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [QSA,L]
+
+# Never serve config or source directly
+<FilesMatch "\.(sql|md)$">
+    Require all denied
+</FilesMatch>
