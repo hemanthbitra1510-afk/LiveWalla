@@ -4,6 +4,8 @@ import { useAuth } from '../api/auth'
 import { useToast } from '../components/Toast'
 import Modal from '../components/Modal'
 import Confirm from '../components/Confirm'
+import { PageHead, Avatar } from '../components/Brand'
+import Icon from '../components/Icon'
 
 const BLANK = { name: '', email: '', password: '', role: 'viewer', enabled: 1 }
 
@@ -45,15 +47,14 @@ export default function Users() {
 
   return (
     <>
-      <div className="spread page-head">
-        <div>
-          <h1>Users</h1>
-          <p>Who can access this account.</p>
-        </div>
-        <button className="btn btn-primary" onClick={() => { setForm(BLANK); setEditing('new') }}>
-          + Add user
-        </button>
-      </div>
+      <PageHead title="Users"
+        actions={
+          <button className="btn btn-primary" onClick={() => { setForm(BLANK); setEditing('new') }}>
+            <Icon name="user-plus" size={17} />Add user
+          </button>
+        }>
+        Who can access this account.
+      </PageHead>
 
       <div className="card">
         {loading ? <div className="loading"><div className="spinner" />Loading…</div> : (
@@ -63,9 +64,15 @@ export default function Users() {
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.id}>
-                    <td>{r.name}{r.id === user?.id && <span className="muted small"> (you)</span>}</td>
+                    <td>
+                      <span className="who">
+                        <Avatar name={r.name} size="sm" />
+                        <span className="strong">{r.name}</span>
+                        {r.id === user?.id && <span className="muted small">(you)</span>}
+                      </span>
+                    </td>
                     <td className="small">{r.email}</td>
-                    <td><span className="badge badge-gold">{r.role}</span></td>
+                    <td><span className="badge badge-brand cap">{r.role}</span></td>
                     <td>
                       <span className={`badge ${r.enabled ? 'badge-ok' : 'badge-off'}`}>
                         {r.enabled ? 'Active' : 'Disabled'}
@@ -73,9 +80,13 @@ export default function Users() {
                     </td>
                     <td className="actions">
                       <button className="btn btn-ghost btn-sm"
-                        onClick={() => { setForm({ ...BLANK, ...r, password: '' }); setEditing(r) }}>Edit</button>{' '}
+                        onClick={() => { setForm({ ...BLANK, ...r, password: '' }); setEditing(r) }}>
+                        <Icon name="pencil" size={15} />Edit
+                      </button>{' '}
                       {r.id !== user?.id && r.role !== 'owner' && (
-                        <button className="btn btn-danger btn-sm" onClick={() => setConfirm(r)}>Remove</button>
+                        <button className="btn btn-danger btn-sm" onClick={() => setConfirm(r)}>
+                          <Icon name="trash" size={15} />Remove
+                        </button>
                       )}
                     </td>
                   </tr>

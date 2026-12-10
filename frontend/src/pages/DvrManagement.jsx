@@ -5,6 +5,8 @@ import { useToast } from '../components/Toast'
 import Modal from '../components/Modal'
 import Confirm from '../components/Confirm'
 import { DownloadButton } from '../components/SetupDownload'
+import { PageHead } from '../components/Brand'
+import Icon from '../components/Icon'
 
 const BLANK = {
   name: '', brand: 'dahua', location: '', public_ip: '', local_ip: '',
@@ -58,23 +60,23 @@ export default function DvrManagement() {
 
   return (
     <>
-      <div className="spread page-head">
-        <div>
-          <h1>Recorders</h1>
-          <p>The DVR/NVR or site PC each camera connects through.</p>
-        </div>
-        <div className="row">
-          <input className="form-control" style={{ width: 200 }} placeholder="Search…"
-            value={q} onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && load()} />
-        </div>
-      </div>
+      <PageHead title="Recorders"
+        actions={
+          <div className="input-icon" style={{ width: 240 }}>
+            <Icon name="search" />
+            <input className="form-control" placeholder="Search…"
+              value={q} onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && load()} />
+          </div>
+        }>
+        The DVR/NVR or site PC each camera connects through.
+      </PageHead>
 
       <div className="card">
         {loading ? <div className="loading"><div className="spinner" />Loading…</div>
           : rows.length === 0 ? (
             <div className="empty">
-              <div className="big">▤</div>
+              <div className="empty-ico"><Icon name="server" size={26} /></div>
               <h3>No recorders yet</h3>
               <p className="muted">
                 Run the Camera Setup app at your site — it adds the recorder here automatically.
@@ -94,7 +96,7 @@ export default function DvrManagement() {
                 <tbody>
                   {rows.map((r) => (
                     <tr key={r.id}>
-                      <td>{r.name}</td>
+                      <td className="strong">{r.name}</td>
                       <td>{r.location}</td>
                       <td className="small muted">{r.brand}</td>
                       <td className="mono small">
@@ -109,10 +111,14 @@ export default function DvrManagement() {
                       </td>
                       {canManage && (
                         <td className="actions">
-                          <button className="btn btn-ghost btn-sm" onClick={() => openEdit(r)}>Edit</button>{' '}
+                          <button className="btn btn-ghost btn-sm" onClick={() => openEdit(r)}>
+                            <Icon name="pencil" size={15} />Edit
+                          </button>{' '}
                           {/* Deleting is owner-only. */}
                           {isOwner && (
-                            <button className="btn btn-danger btn-sm" onClick={() => setConfirm(r)}>Delete</button>
+                            <button className="btn btn-danger btn-sm" onClick={() => setConfirm(r)}>
+                              <Icon name="trash" size={15} />Delete
+                            </button>
                           )}
                         </td>
                       )}
@@ -162,7 +168,7 @@ export default function DvrManagement() {
             </div>
           </div>
 
-          <h3 style={{ marginTop: 22 }}>Where viewers watch from</h3>
+          <h3 className="form-section">Where viewers watch from</h3>
           <p className="hint" style={{ marginTop: -6 }}>
             The public address serving the video. Use the site's public IP with port 8080,
             or your streaming server for sites without a public IP.
@@ -189,7 +195,7 @@ export default function DvrManagement() {
             </div>
           </div>
 
-          <h3 style={{ marginTop: 22 }}>Streaming server (for viewing from anywhere)</h3>
+          <h3 className="form-section">Streaming server (for viewing from anywhere)</h3>
           <p className="hint" style={{ marginTop: -6 }}>
             Optional. If the site pushes its streams to a VPS (e.g.
             stream.norissolutions.com), enter it here and preview works from any
@@ -219,7 +225,7 @@ export default function DvrManagement() {
             </div>
           </div>
 
-          <h3 style={{ marginTop: 22 }}>Camera connection (used on site)</h3>
+          <h3 className="form-section">Camera connection (used on site)</h3>
           <p className="hint" style={{ marginTop: -6 }}>
             How the site PC reaches the recorder on the local network.
           </p>

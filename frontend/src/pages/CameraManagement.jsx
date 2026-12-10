@@ -5,6 +5,8 @@ import { useToast } from '../components/Toast'
 import Modal from '../components/Modal'
 import Confirm from '../components/Confirm'
 import { DownloadButton } from '../components/SetupDownload'
+import { PageHead } from '../components/Brand'
+import Icon from '../components/Icon'
 
 const BLANK = {
   dvr_id: '', camera_ip: '', name: '', channel_no: 1, stream_type: 'main',
@@ -73,26 +75,26 @@ export default function CameraManagement() {
 
   return (
     <>
-      <div className="spread page-head">
-        <div>
-          <h1>Cameras</h1>
-          <p>{rows.length} camera{rows.length === 1 ? '' : 's'} configured.</p>
-        </div>
-        <div className="row">
-          <select className="form-control" style={{ width: 180 }}
+      <PageHead title="Cameras"
+        actions={<>
+          <select className="form-control" style={{ width: 190 }}
             value={filter} onChange={(e) => setFilter(e.target.value)}>
             <option value="">All recorders</option>
             {dvrs.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
-          <input className="form-control" style={{ width: 180 }} placeholder="Search…"
-            value={q} onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && load()} />
-        </div>
-      </div>
+          <div className="input-icon" style={{ width: 220 }}>
+            <Icon name="search" />
+            <input className="form-control" placeholder="Search…"
+              value={q} onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && load()} />
+          </div>
+        </>}>
+        {rows.length} camera{rows.length === 1 ? '' : 's'} configured.
+      </PageHead>
 
       {!dvrs.length && !loading && (
         <div className="card empty">
-          <div className="big">▤</div>
+          <div className="empty-ico"><Icon name="server" size={26} /></div>
           <h3>No cameras yet</h3>
           <p className="muted">
             Run the Camera Setup app at your site — it adds the recorder and its cameras here automatically.
@@ -106,7 +108,7 @@ export default function CameraManagement() {
           {loading ? <div className="loading"><div className="spinner" />Loading…</div>
             : rows.length === 0 ? (
               <div className="empty">
-                <div className="big">▣</div>
+                <div className="empty-ico"><Icon name="cctv" size={26} /></div>
                 <h3>No cameras yet</h3>
                 <p className="muted">
                   Run the Camera Setup app at your site — it adds your cameras here automatically.
@@ -125,7 +127,7 @@ export default function CameraManagement() {
                   <tbody>
                     {rows.map((r) => (
                       <tr key={r.id}>
-                        <td>{r.name}</td>
+                        <td className="strong">{r.name}</td>
                         <td className="small">{r.location || '—'}</td>
                         <td className="small muted">{r.dvr_name}</td>
                         <td className="mono small">{r.camera_ip || '—'}</td>
@@ -140,13 +142,13 @@ export default function CameraManagement() {
                           {/* Setup shows the recorder password, and deleting is
                               permanent — both stay owner-only. */}
                           {isOwner && (
-                            <><button className="btn btn-ghost btn-sm" onClick={() => showSetup(r)}>Setup</button>{' '}</>
+                            <><button className="btn btn-ghost btn-sm" onClick={() => showSetup(r)}><Icon name="terminal" size={15} />Setup</button>{' '}</>
                           )}
                           {canManage && (
-                            <button className="btn btn-ghost btn-sm" onClick={() => openEdit(r)}>Edit</button>
+                            <button className="btn btn-ghost btn-sm" onClick={() => openEdit(r)}><Icon name="pencil" size={15} />Edit</button>
                           )}{' '}
                           {isOwner && (
-                            <button className="btn btn-danger btn-sm" onClick={() => setConfirm(r)}>Delete</button>
+                            <button className="btn btn-danger btn-sm" onClick={() => setConfirm(r)}><Icon name="trash" size={15} />Delete</button>
                           )}
                         </td>
                       </tr>
@@ -211,7 +213,7 @@ export default function CameraManagement() {
             </div>
           </div>
 
-          <label className="row small" style={{ marginTop: 14, cursor: 'pointer' }}>
+          <label className="row small" style={{ marginTop: 16, gap: 10, cursor: 'pointer' }}>
             <input type="checkbox" checked={!!form.enabled}
               onChange={(e) => set('enabled', e.target.checked ? 1 : 0)} />
             Show this camera in Live View
@@ -232,7 +234,7 @@ export default function CameraManagement() {
               <label className="form-label">1 · Create this folder</label>
               <div className="copy-row">
                 <div className="code">D:\LiveStreaming\{setup.folder}</div>
-                <button className="btn btn-ghost btn-sm" onClick={() => copy(`D:\\LiveStreaming\\${setup.folder}`)}>Copy</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => copy(`D:\\LiveStreaming\\${setup.folder}`)}><Icon name="copy" size={15} />Copy</button>
               </div>
             </div>
 
@@ -240,7 +242,7 @@ export default function CameraManagement() {
               <label className="form-label">2 · Run this command (keep the window open)</label>
               <div className="copy-row">
                 <div className="code">{buildCmd(setup)}</div>
-                <button className="btn btn-ghost btn-sm" onClick={() => copy(buildCmd(setup))}>Copy</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => copy(buildCmd(setup))}><Icon name="copy" size={15} />Copy</button>
               </div>
             </div>
 
@@ -248,7 +250,7 @@ export default function CameraManagement() {
               <label className="form-label">3 · The camera then plays at</label>
               <div className="copy-row">
                 <div className="code">{setup.hls_url || 'set the recorder\u2019s public address first'}</div>
-                {setup.hls_url && <button className="btn btn-ghost btn-sm" onClick={() => copy(setup.hls_url)}>Copy</button>}
+                {setup.hls_url && <button className="btn btn-ghost btn-sm" onClick={() => copy(setup.hls_url)}><Icon name="copy" size={15} />Copy</button>}
               </div>
             </div>
           </div>

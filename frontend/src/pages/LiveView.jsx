@@ -1,70 +1,105 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
 import { useAuth } from '../api/auth'
 import CameraTile from '../components/CameraTile'
+import { PageHead } from '../components/Brand'
+import Icon from '../components/Icon'
+import { useCameras, siteOf } from '../components/Layout'
+import { toggleFullscreen, useFullscreen } from '../components/fullscreen'
 
 const SIZES = [
-  { n: 1, cls: 'g1' }, { n: 4, cls: 'g2' },
-  { n: 9, cls: 'g3' }, { n: 16, cls: 'g4' },
+  { n: 1, k: 1, cls: 'g1' }, { n: 4, k: 2, cls: 'g2' },
+  { n: 9, k: 3, cls: 'g3' }, { n: 16, k: 4, cls: 'g4' },
 ]
 
 export default function LiveView() {
   const { isViewer } = useAuth()
-  const [cams, setCams] = useState([])
-  const [loading, setLoading] = useState(true)
+  const { cams, loading } = useCameras()
+  const [params] = useSearchParams()
+  const site = params.get('site') || ''          // chosen in the Sites menu; '' = every site
   const [q, setQ] = useState('')
   const [size, setSize] = useState(SIZES[2])
+  const [showAct, setShowAct] = useState(false)   // activity panel: only when asked for
+  const wallRef = useRef(null)
+  const wallFull = useFullscreen(wallRef)
 
+  // Ease the wall in when the site or grid changes. The players stay mounted,
+  // so streams keep running instead of reloading.
+  const settled = useRef(false)
   useEffect(() => {
-    api.get('/live')
-      .then(({ data }) => setCams(data.data || []))
-      .catch(() => setCams([]))
-      .finally(() => setLoading(false))
-  }, [])
+    if (!settled.current) { settled.current = true; return }
+    wallRef.current?.animate?.(
+      [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 340, easing: 'cubic-bezier(.2, .7, .2, 1)' })
+  }, [site, size, showAct])
+
+  const inSite = useMemo(() => cams.filter((c) => !site || siteOf(c) === site), [cams, site])
 
   const groups = useMemo(() => {
     const text = q.trim().toLowerCase()
-    const list = text
-      ? cams.filter((c) =>
-          c.name.toLowerCase().includes(text) ||
-          (c.location || '').toLowerCase().includes(text))
-      : cams
     const by = {}
-    for (const c of list) {
-      const k = c.location || 'Unassigned'
-      ;(by[k] = by[k] || []).push(c)
+    for (const c of inSite) {
+      if (text && !c.name.toLowerCase().includes(text) &&
+          !(c.location || '').toLowerCase().includes(text)) continue
+      ;(by[siteOf(c)] = by[siteOf(c)] || []).push(c)
     }
     return Object.entries(by).sort(([a], [b]) => a.localeCompare(b))
-  }, [cams, q])
+  }, [inSite, q])
 
   const shown = groups.reduce((n, [, list]) => n + list.length, 0)
+  const siteCount = new Set(cams.map(siteOf)).size
 
   if (loading) return <div className="loading"><div className="spinner" />Loading cameras…</div>
 
-  return (
+  const summary = (
     <>
-      <div className="spread page-head">
-        <div>
-          <h1>Live View</h1>
-          <p>{cams.length} camera{cams.length === 1 ? '' : 's'}{q && ` · showing ${shown}`}</p>
-        </div>
-        <div className="row">
-          <input className="form-control" style={{ width: 220 }} placeholder="Search cameras…"
-            value={q} onChange={(e) => setQ(e.target.value)} />
-          <div className="row" style={{ gap: 6 }}>
-            {SIZES.map((s) => (
-              <button key={s.n}
-                className={`btn btn-sm ${size.n === s.n ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => setSize(s)}>{s.n}</button>
-            ))}
-          </div>
-        </div>
+      <i className="live-pip" />
+      {inSite.length} camera{inSite.length === 1 ? '' : 's'}
+      {!site && siteCount > 1 && ` · ${siteCount} sites`}
+      {q && ` · ${shown} match${shown === 1 ? '' : 'es'}`}
+    </>
+  )
+
+  const actions = cams.length > 0 && (
+    <>
+      <div className="input-icon head-search">
+        <Icon name="search" size={17} />
+        <input className="form-control" placeholder="Search cameras" aria-label="Search cameras"
+          value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
+      <div className="grid-pick" role="group" aria-label="Cameras per page">
+        {SIZES.map((s) => (
+          <button key={s.n} type="button" className={size.n === s.n ? 'on' : ''}
+            aria-pressed={size.n === s.n} title={`${s.n} camera${s.n === 1 ? '' : 's'} per page`}
+            onClick={() => setSize(s)}>
+            {s.k} × {s.k}
+          </button>
+        ))}
+      </div>
+      {!isViewer && (
+        <button type="button" className={`icon-btn boxed${showAct ? ' on' : ''}`}
+          onClick={() => setShowAct((v) => !v)} aria-pressed={showAct}
+          title={showAct ? 'Hide recent activity' : 'Show recent activity'}
+          aria-label={showAct ? 'Hide recent activity' : 'Show recent activity'}>
+          <Icon name="activity" size={18} />
+        </button>
+      )}
+      <button type="button" className="icon-btn boxed" onClick={() => toggleFullscreen(wallRef.current)}
+        title={wallFull ? 'Exit full screen' : 'Full screen'}
+        aria-label={wallFull ? 'Exit full screen' : 'Show the cameras full screen'}>
+        <Icon name={wallFull ? 'minimize' : 'maximize'} size={18} />
+      </button>
+    </>
+  )
+
+  return (
+    <div className="page-stack">
+      <PageHead title={site || 'All sites'} actions={actions}>{summary}</PageHead>
 
       {cams.length === 0 ? (
         <div className="card empty">
-          <div className="big">▣</div>
+          <div className="empty-ico"><Icon name="cctv" size={26} /></div>
           <h3>No cameras yet</h3>
           <p className="muted">
             {isViewer
@@ -72,43 +107,150 @@ export default function LiveView() {
               : 'Add a recorder and its cameras to start streaming.'}
           </p>
           {!isViewer && (
-            <Link className="btn btn-primary" to="/dvrs" style={{ marginTop: 10 }}>Add a recorder</Link>
+            <Link className="btn btn-primary" to="/dvrs" style={{ marginTop: 14 }}>Add a recorder</Link>
           )}
         </div>
-      ) : groups.map(([location, list]) => (
-        <CameraWall key={location} location={location} list={list} size={size} />
-      ))}
-    </>
+      ) : (
+        <div className={`live-layout${showAct && !isViewer ? '' : ' solo'}`}>
+          <div className="live-wall" ref={wallRef}>
+            {groups.length === 0 ? (
+              <div className="card empty">
+                <div className="empty-ico"><Icon name="search" size={24} /></div>
+                <h3>No cameras match</h3>
+                <p className="muted">
+                  {inSite.length ? 'Try a different search.' : 'This site has no cameras any more.'}
+                </p>
+                {site && <Link className="btn btn-ghost" to="/live" style={{ marginTop: 14 }}>Show all sites</Link>}
+              </div>
+            ) : groups.map(([location, list]) => (
+              <CameraWall key={location} location={location} list={list} size={size}
+                showHead={!site} />
+            ))}
+          </div>
+
+          {!isViewer && showAct && <ActivityPanel onClose={() => setShowAct(false)} />}
+        </div>
+      )}
+    </div>
   )
 }
 
-function CameraWall({ location, list, size }) {
+function CameraWall({ location, list, size, showHead }) {
   const [page, setPage] = useState(0)
   const pages = Math.max(1, Math.ceil(list.length / size.n))
 
   useEffect(() => { if (page > pages - 1) setPage(0) }, [pages, page])
 
-  const start = Math.min(page, pages - 1) * size.n
-  const shown = list.slice(start, start + size.n)
+  const at = Math.min(page, pages - 1)
+  const shown = list.slice(at * size.n, at * size.n + size.n)
+
+  const pager = pages > 1 && (
+    <div className="wall-nav">
+      <button className="icon-btn sm boxed" title="Previous cameras" aria-label="Previous cameras"
+        onClick={() => setPage((p) => (p - 1 + pages) % pages)}><Icon name="chevron-left" size={16} /></button>
+      <span className="mono small muted">{at + 1} / {pages}</span>
+      <button className="icon-btn sm boxed" title="Next cameras" aria-label="Next cameras"
+        onClick={() => setPage((p) => (p + 1) % pages)}><Icon name="chevron-right" size={16} /></button>
+    </div>
+  )
 
   return (
-    <section>
-      <div className="group-head">
-        {location}
-        <span className="muted small">{list.length}</span>
-        {pages > 1 && (
-          <div className="wall-nav">
-            <button className="btn btn-sm btn-ghost" title="Previous cameras"
-              onClick={() => setPage((p) => (p - 1 + pages) % pages)}>‹</button>
-            <span className="mono small muted">{Math.min(page, pages - 1) + 1} / {pages}</span>
-            <button className="btn btn-sm btn-ghost" title="Next cameras"
-              onClick={() => setPage((p) => (p + 1) % pages)}>›</button>
-          </div>
-        )}
-      </div>
+    <section className="live-group">
+      {(showHead || pager) && (
+        <div className="group-head">
+          {showHead && <>{location}<span className="count">{list.length}</span></>}
+          {pager}
+        </div>
+      )}
       <div className={`wall ${size.cls}`}>
         {shown.map((c) => <CameraTile key={c.id} camera={c} />)}
       </div>
     </section>
+  )
+}
+
+/* ---------------- Recent activity (owners and managers) ---------------- */
+
+const ACTIONS = {
+  login:              ['Signed in', 'blue'],
+  register:           ['Account created', 'ok'],
+  view_live:          ['Live view opened', 'blue'],
+  playback:           ['Playback viewed', 'violet'],
+  download_recording: ['Recording downloaded', 'violet'],
+  add_camera:         ['Camera added', 'ok'],
+  add_dvr:            ['Recorder added', 'ok'],
+  add_user:           ['User added', 'ok'],
+  edit_camera:        ['Camera updated', 'warn'],
+  edit_dvr:           ['Recorder updated', 'warn'],
+  edit_user:          ['User updated', 'warn'],
+  delete_camera:      ['Camera removed', 'bad'],
+  delete_dvr:         ['Recorder removed', 'bad'],
+  delete_user:        ['User removed', 'bad'],
+}
+
+function describe(action) {
+  if (ACTIONS[action]) return ACTIONS[action]
+  const words = action.replace(/_/g, ' ')
+  return [words.charAt(0).toUpperCase() + words.slice(1), 'blue']
+}
+
+function ago(iso) {
+  const t = new Date(iso).getTime()
+  if (Number.isNaN(t)) return ''
+  const m = Math.floor(Math.max(0, Date.now() - t) / 60000)
+  if (m < 1) return 'just now'
+  if (m < 60) return `${m} min ago`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h} hr ago`
+  const d = Math.floor(h / 24)
+  if (d < 7) return `${d} day${d === 1 ? '' : 's'} ago`
+  return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+}
+
+function ActivityPanel({ onClose }) {
+  const [items, setItems] = useState(null)
+
+  useEffect(() => {
+    let alive = true
+    const load = () => api.get('/dashboard')
+      .then(({ data }) => { if (alive) setItems(data.data?.recent || []) })
+      .catch(() => { if (alive) setItems((s) => s || []) })
+    load()
+    const id = setInterval(load, 60000)            // also keeps "x min ago" fresh
+    return () => { alive = false; clearInterval(id) }
+  }, [])
+
+  return (
+    <aside className="activity" aria-label="Recent activity">
+      <div className="act-head">
+        <h3>Recent activity</h3>
+        <button type="button" className="icon-btn sm" onClick={onClose}
+          title="Hide recent activity" aria-label="Hide recent activity">
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      {items === null ? (
+        <div className="loading"><div className="spinner" /></div>
+      ) : items.length ? (
+        <ul className="act-list">
+          {items.slice(0, 7).map((r) => {
+            const [label, tone] = describe(r.action)
+            const sub = [r.detail, r.user_name, ago(r.created_at)].filter(Boolean).join(' · ')
+            return (
+              <li key={r.id} className="act-item" title={new Date(r.created_at).toLocaleString()}>
+                <i className={`act-dot ${tone}`} />
+                <div>
+                  <strong>{label}</strong>
+                  <span>{sub}</span>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <p className="muted small act-empty">Nothing yet — sign-ins, playback and changes show up here.</p>
+      )}
+      <Link to="/" className="btn btn-ghost btn-block">View all activity</Link>
+    </aside>
   )
 }

@@ -2,11 +2,22 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../api/auth'
 import { errorText } from '../api/client'
+import AuthShell from '../components/AuthShell'
+import Icon from '../components/Icon'
 
-const TAGS = {
-  login:    'Sign in to your account',
-  register: 'Create your account',
-  forgot:   'Reset your password',
+const HEAD = {
+  login: {
+    title: 'Welcome back',
+    sub: 'Sign in to your account to watch your cameras and manage your sites.',
+  },
+  register: {
+    title: 'Create your account',
+    sub: 'Register your company, then connect your first site with the Camera Setup app.',
+  },
+  forgot: {
+    title: 'Reset your password',
+    sub: "Enter the email address on your account and we'll send you a link to choose a new password.",
+  },
 }
 
 export default function Login() {
@@ -16,6 +27,7 @@ export default function Login() {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [note, setNote] = useState('')
+  const [showPw, setShowPw] = useState(false)
   const [f, setF] = useState({ email: '', password: '', company: '', name: '' })
 
   const set = (k, v) => setF((s) => ({ ...s, [k]: v }))
@@ -57,84 +69,87 @@ export default function Login() {
     : 'Send reset link'
 
   return (
-    <div className="auth-wrap">
+    <AuthShell>
+      <div className={`seg-tabs${mode === 'register' ? ' second' : ''}`} role="tablist">
+        <button type="button" role="tab" aria-selected={mode !== 'register'}
+          className={mode !== 'register' ? 'on' : ''} onClick={go('login')}>Sign in</button>
+        <button type="button" role="tab" aria-selected={mode === 'register'}
+          className={mode === 'register' ? 'on' : ''} onClick={go('register')}>Create account</button>
+      </div>
+
       <form className="auth-card" onSubmit={submit}>
-        <div className="auth-logo">
-          <img src="/logo.png" alt="Live Walla" className="auth-logo-img" />
-          <div className="name">Live Walla</div>    
-          {/* <sup>™</sup> */}
-          <div className="platform">Secure Video Surveillance Platform</div>
-          <div className="tag">{TAGS[mode]}</div>
-        </div>
+        {/* Keyed by panel, so switching tabs cross-fades the form. */}
+        <div className="tab-fade" key={mode}>
+          <h2>{HEAD[mode].title}</h2>
+          <p className="auth-sub">{HEAD[mode].sub}</p>
 
-        <div className="stack">
-          {mode === 'forgot' && (
-            <p className="small muted center" style={{ margin: 0 }}>
-              Enter the email address on your account and we'll send you a link to choose a new password.
-            </p>
-          )}
-
-          {mode === 'register' && (
-            <>
-              <div className="field">
-                <label className="form-label">Company name</label>
-                <input className="form-control" value={f.company} required
-                  onChange={(e) => set('company', e.target.value)} placeholder="Acme Industries" />
-              </div>
-              <div className="field">
-                <label className="form-label">Your name</label>
-                <input className="form-control" value={f.name} required
-                  onChange={(e) => set('name', e.target.value)} placeholder="Hari Krishna" />
-              </div>
-            </>
-          )}
-
-          <div className="field">
-            <label className="form-label">Email</label>
-            <input className="form-control" type="email" value={f.email} required autoFocus
-              onChange={(e) => set('email', e.target.value)} placeholder="you@company.com" />
-          </div>
-
-          {mode !== 'forgot' && (
-            <div className="field">
-              <div className="label-row">
-                <label className="form-label">Password</label>
-                {mode === 'login' && (
-                  <a href="#" className="small" onClick={go('forgot')}>Forgot password?</a>
-                )}
-              </div>
-              <input className="form-control" type="password" value={f.password} required
-                onChange={(e) => set('password', e.target.value)}
-                placeholder={mode === 'register' ? 'At least 8 characters' : '••••••••'} />
-            </div>
-          )}
-
-          {err && <div className="err">{err}</div>}
-          {note && <div className="note">{note}</div>}
-
-          <button className="btn btn-primary" disabled={busy} style={{ width: '100%' }}>
-            {cta}
-          </button>
-
-          <div className="center small muted">
-            {mode === 'login' && (
-              <>New here? <a href="#" onClick={go('register')}>Create an account</a></>
-            )}
+          <div className="stack">
             {mode === 'register' && (
-              <>Already registered? <a href="#" onClick={go('login')}>Sign in</a></>
+              <div className="field-pair">
+                <div className="field">
+                  <label className="form-label" htmlFor="company">Company name</label>
+                  <div className="input-icon">
+                    <Icon name="building-2" />
+                    <input id="company" className="form-control" value={f.company} required
+                      onChange={(e) => set('company', e.target.value)} placeholder="Acme Industries" />
+                  </div>
+                </div>
+                <div className="field">
+                  <label className="form-label" htmlFor="name">Your name</label>
+                  <div className="input-icon">
+                    <Icon name="user" />
+                    <input id="name" className="form-control" value={f.name} required
+                      onChange={(e) => set('name', e.target.value)} placeholder="Hari Krishna" />
+                  </div>
+                </div>
+              </div>
             )}
+
+            <div className="field">
+              <label className="form-label" htmlFor="email">Email</label>
+              <div className="input-icon">
+                <Icon name="mail" />
+                <input id="email" className="form-control" type="email" value={f.email} required autoFocus
+                  onChange={(e) => set('email', e.target.value)} placeholder="you@company.com" />
+              </div>
+            </div>
+
+            {mode !== 'forgot' && (
+              <div className="field">
+                <div className="label-row">
+                  <label className="form-label" htmlFor="password">Password</label>
+                  {mode === 'login' && (
+                    <a href="#" className="small" onClick={go('forgot')}>Forgot password?</a>
+                  )}
+                </div>
+                <div className="input-icon has-trail">
+                  <Icon name="lock" />
+                  <input id="password" className="form-control" type={showPw ? 'text' : 'password'}
+                    value={f.password} required
+                    onChange={(e) => set('password', e.target.value)}
+                    placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'} />
+                  <button type="button" className="icon-btn sm trail" onClick={() => setShowPw((s) => !s)}
+                    aria-label={showPw ? 'Hide password' : 'Show password'}
+                    title={showPw ? 'Hide password' : 'Show password'}>
+                    <Icon name={showPw ? 'eye-off' : 'eye'} />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {err && <div className="err">{err}</div>}
+            {note && <div className="note">{note}</div>}
+
+            <button className="btn btn-primary btn-lg btn-block" disabled={busy}>{cta}</button>
+
             {mode === 'forgot' && (
-              <>Remembered it? <a href="#" onClick={go('login')}>Back to sign in</a></>
+              <div className="center small muted">
+                Remembered it? <a href="#" onClick={go('login')}>Back to sign in</a>
+              </div>
             )}
           </div>
         </div>
       </form>
-
-      <footer className="auth-footer">
-        <span className="af-left">Designed &amp; Developed by <strong>Hemanth</strong></span>
-        <span className="af-mid">Live Walla 1.0</span>
-        <span className="af-right">© 2026 Noris Solutions Pvt. Ltd. All Rights Reserved.</span>
-      </footer>
-    </div>
+    </AuthShell>
   )
 }

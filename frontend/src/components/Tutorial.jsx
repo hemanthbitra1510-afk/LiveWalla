@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAuth } from '../api/auth'
 import { SETUP_FILE, SETUP_NAME } from './SetupDownload'
+import Icon from './Icon'
 
 /*
  * Guided, step-by-step tutorial.
@@ -20,7 +21,7 @@ const DISABLED_KEY = 'noris_tutorial_disabled'   // localStorage — permanent o
 
 const STEPS = [
   {
-    icon: '👋',
+    icon: 'sparkles',
     title: 'Welcome to Live Walla',
     body: (
       <>
@@ -36,7 +37,7 @@ const STEPS = [
     ),
   },
   {
-    icon: '▤',
+    icon: 'layout-dashboard',
     title: 'Step 1 — The Dashboard',
     body: (
       <>
@@ -46,13 +47,13 @@ const STEPS = [
           activity.
         </p>
         <p className="muted small" style={{ marginBottom: 0 }}>
-          You can always come back to it from the sidebar on the left.
+          You can always come back to it from the menu on the left.
         </p>
       </>
     ),
   },
   {
-    icon: '↓',
+    icon: 'download',
     title: 'Step 2 — Install the Setup app',
     // Final step: download & install, then the tour exits.
     branch: true,
@@ -85,7 +86,7 @@ const STEPS = [
  */
 const VIEWER_STEPS = [
   {
-    icon: '👋',
+    icon: 'sparkles',
     title: 'Welcome to Live Walla',
     body: (
       <>
@@ -100,12 +101,12 @@ const VIEWER_STEPS = [
     ),
   },
   {
-    icon: '◉',
+    icon: 'video',
     title: 'Watch Live',
     body: (
       <>
         <p style={{ marginTop: 0 }}>
-          Open <strong>Live View</strong> from the sidebar to watch your cameras
+          Open <strong>Live View</strong> from the menu on the left to watch your cameras
           in real time. Arrange several on one wall and keep an eye on every
           site at once.
         </p>
@@ -168,10 +169,12 @@ export default function Tutorial() {
         <div className="modal tour">
           <div className="modal-head">
             <h2 style={{ margin: 0 }}>
-              <span className="tour-ico" aria-hidden="true">↓</span>
+              <span className="ico-chip"><Icon name="download" /></span>
               Installing the Setup app
             </h2>
-            <button className="x" onClick={close} aria-label="Close">×</button>
+            <button type="button" className="icon-btn" onClick={close} aria-label="Close">
+              <Icon name="x" size={20} />
+            </button>
           </div>
 
           <div className="modal-body">
@@ -210,10 +213,12 @@ export default function Tutorial() {
       <div className="modal tour">
         <div className="modal-head">
           <h2 style={{ margin: 0 }}>
-            <span className="tour-ico" aria-hidden="true">{s.icon}</span>
+            <span className="ico-chip"><Icon name={s.icon} /></span>
             {s.title}
           </h2>
-          <button className="x" onClick={close} aria-label="Close">×</button>
+          <button type="button" className="icon-btn" onClick={close} aria-label="Close">
+              <Icon name="x" size={20} />
+            </button>
         </div>
 
         <div className="modal-body">
@@ -244,7 +249,7 @@ export default function Tutorial() {
             {s.branch ? (
               <a className="btn btn-primary" href={SETUP_FILE} download={SETUP_NAME}
                  onClick={startInstall}>
-                <span aria-hidden="true">↓</span>Download &amp; install
+                <Icon name="download" size={17} />Download &amp; install
               </a>
             ) : isLast ? (
               <button className="btn btn-primary" onClick={close}>Finish</button>

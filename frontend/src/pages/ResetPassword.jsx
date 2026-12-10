@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { useAuth } from '../api/auth'
 import { errorText } from '../api/client'
+import AuthShell from '../components/AuthShell'
+import Icon from '../components/Icon'
 
 export default function ResetPassword() {
   const { verifyResetToken, resetPassword } = useAuth()
@@ -46,16 +48,15 @@ export default function ResetPassword() {
   }
 
   return (
-    <div className="auth-wrap">
+    <AuthShell>
       <div className="auth-card">
-        <div className="auth-logo">
-          <img src="/logo.png" alt="Live Walla" className="auth-logo-img" />
-          <div className="name">Live Walla</div>
-          <div className="platform">Secure Video Surveillance Platform</div>
-          <div className="tag">
-            {state === 'done' ? 'Password changed' : 'Choose a new password'}
-          </div>
-        </div>
+        <span className="ico-chip lg"><Icon name="key" size={22} /></span>
+        <h2>{state === 'done' ? 'Password changed' : 'Choose a new password'}</h2>
+        <p className="auth-sub">
+          {state === 'done'
+            ? 'You can now sign in with your new password.'
+            : 'Pick a new password for your Live Walla account.'}
+        </p>
 
         {state === 'checking' && (
           <div className="loading" style={{ padding: '10px 0' }}>
@@ -65,53 +66,55 @@ export default function ResetPassword() {
 
         {state === 'invalid' && (
           <div className="stack">
-            <div className="err center">{err}</div>
-            <p className="small muted center" style={{ margin: 0 }}>
+            <div className="err">{err}</div>
+            <p className="small muted" style={{ margin: 0 }}>
               Reset links are single-use and expire after a short while.
               Request a fresh one and try again.
             </p>
-            <Link className="btn btn-primary" to="/login" style={{ width: '100%' }}>
-              Back to sign in
-            </Link>
+            <Link className="btn btn-primary btn-lg btn-block" to="/login">Back to sign in</Link>
           </div>
         )}
 
         {state === 'done' && (
           <div className="stack">
-            <div className="note center">
+            <div className="note">
               Your password has been changed. You've been signed out on all devices.
             </div>
-            <Link className="btn btn-primary" to="/login" style={{ width: '100%' }}>
-              Sign in
-            </Link>
+            <Link className="btn btn-primary btn-lg btn-block" to="/login">Sign in</Link>
           </div>
         )}
 
         {state === 'ready' && (
           <form className="stack" onSubmit={submit}>
             {account?.email && (
-              <p className="small muted center" style={{ margin: 0 }}>
+              <p className="small muted" style={{ margin: 0 }}>
                 Setting a new password for <strong>{account.email}</strong>
               </p>
             )}
 
             <div className="field">
-              <label className="form-label">New password</label>
-              <input className="form-control" type="password" value={f.password} required autoFocus
-                minLength={8} onChange={(e) => set('password', e.target.value)}
-                placeholder="At least 8 characters" />
+              <label className="form-label" htmlFor="pw">New password</label>
+              <div className="input-icon">
+                <Icon name="lock" />
+                <input id="pw" className="form-control" type="password" value={f.password} required autoFocus
+                  minLength={8} onChange={(e) => set('password', e.target.value)}
+                  placeholder="At least 8 characters" />
+              </div>
             </div>
 
             <div className="field">
-              <label className="form-label">Confirm new password</label>
-              <input className="form-control" type="password" value={f.confirm} required
-                minLength={8} onChange={(e) => set('confirm', e.target.value)}
-                placeholder="Type it once more" />
+              <label className="form-label" htmlFor="pw2">Confirm new password</label>
+              <div className="input-icon">
+                <Icon name="lock" />
+                <input id="pw2" className="form-control" type="password" value={f.confirm} required
+                  minLength={8} onChange={(e) => set('confirm', e.target.value)}
+                  placeholder="Type it once more" />
+              </div>
             </div>
 
             {err && <div className="err">{err}</div>}
 
-            <button className="btn btn-primary" disabled={busy} style={{ width: '100%' }}>
+            <button className="btn btn-primary btn-lg btn-block" disabled={busy}>
               {busy ? 'Please wait…' : 'Change password'}
             </button>
 
@@ -121,12 +124,6 @@ export default function ResetPassword() {
           </form>
         )}
       </div>
-
-      <footer className="auth-footer">
-        <span className="af-left">Designed &amp; Developed by <strong>Hemanth</strong></span>
-        <span className="af-mid">Live Walla 1.0</span>
-        <span className="af-right">© 2026 Noris Solutions Pvt. Ltd. All Rights Reserved.</span>
-      </footer>
-    </div>
+    </AuthShell>
   )
 }
