@@ -62,7 +62,7 @@ return [
         'port'    => (int) env('DB_PORT', '3306'),
         'name'    => env('DB_NAME', 'norissolutions_cctv'),
         'user'    => env('DB_USER', 'norissolutions_NorisQCS'),
-        'pass'    => env_required('Susmitha.1234%'),
+        'pass'    => env_required('DB_PASS'),
         'charset' => 'utf8mb4',
     ],
 

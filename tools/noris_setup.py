@@ -591,6 +591,24 @@ def ffmpeg_major(ffmpeg):
     return int(m.group(1)) if m else None
 
 
+def ffmpeg_bat_lines(ffmpeg):
+    """.bat lines that set %FFMPEG% to ffmpeg's full path, so a script finds
+    it even at boot or from a process started before ffmpeg was installed,
+    when PATH does not have it. A winget install keeps it in a folder named
+    by version, which an update replaces: then look for the newest one
+    beside it, and failing that, ask PATH."""
+    ffmpeg = shutil.which(ffmpeg) or ffmpeg
+    pct = lambda s: s.replace("%", "%%")      # "%" is special in a .bat
+    lines = [f'set "FFMPEG={pct(ffmpeg)}"']
+    versioned = os.path.dirname(os.path.dirname(ffmpeg))       # …\ffmpeg-8.1-x
+    if os.path.basename(versioned).lower().startswith("ffmpeg-"):
+        pkg = pct(os.path.dirname(versioned))
+        lines.append(f'if not exist "%FFMPEG%" for /d %%D in ("{pkg}\\ffmpeg-*") do '
+                     f'if exist "%%D\\bin\\ffmpeg.exe" set "FFMPEG=%%D\\bin\\ffmpeg.exe"')
+    lines.append('if not exist "%FFMPEG%" set "FFMPEG=ffmpeg"')
+    return lines
+
+
 def recorder_script(ffmpeg, url, root, stream, cam_name, days, old_ffmpeg=False):
     """The text of record_<stream>.bat.
 
@@ -614,16 +632,7 @@ def recorder_script(ffmpeg, url, root, stream, cam_name, days, old_ffmpeg=False)
             f'-fflags +genpts -i "{url}" -map 0:v:0 -c copy -an '
             f'-f segment -segment_time {REC_SEGMENT_S} -segment_atclocktime 1 '
             f'-reset_timestamps 1 -strftime 1 "{folder}\\%Y-%m-%d_%H-%M-%S.mkv"')
-    # ffmpeg by its full path, so it is found even at boot. A winget install
-    # keeps it in a folder named by version, which an update replaces: then
-    # look for the newest one beside it, and failing that, ask PATH.
-    find = ['if not exist "%FFMPEG%" set "FFMPEG=ffmpeg"']
-    versioned = os.path.dirname(os.path.dirname(ffmpeg))       # …\ffmpeg-8.1-x
-    if os.path.basename(versioned).lower().startswith("ffmpeg-"):
-        pkg = pct(os.path.dirname(versioned))
-        find.insert(0, f'if not exist "%FFMPEG%" for /d %%D in ("{pkg}\\ffmpeg-*") do '
-                       f'if exist "%%D\\bin\\ffmpeg.exe" set "FFMPEG=%%D\\bin\\ffmpeg.exe"')
-    clean = ("$d = $env:REC; "
+    clean =("$d = $env:REC; "
              "$cut = (Get-Date).AddDays(0 - [int]$env:KEEP_DAYS); "
              "Get-ChildItem -LiteralPath $d -Filter *.mkv | "
              "Where-Object { $_.LastWriteTime -lt $cut } | "
@@ -644,8 +653,7 @@ def recorder_script(ffmpeg, url, root, stream, cam_name, days, old_ffmpeg=False)
         f'set "REC={pct(folder)}"',
         'if "%~1"=="cleanup" goto cleanup',
         f"title NORIS REC - {name}",
-        f'set "FFMPEG={pct(ffmpeg)}"',
-        *find,
+        *ffmpeg_bat_lines(ffmpeg),
         'if not exist "%REC%" mkdir "%REC%"',
         f'if not exist "{pct(logs)}" mkdir "{pct(logs)}"',
         'start "" /b cmd /c ""%~f0" cleanup"',
@@ -3126,16 +3134,24 @@ class SetupApp(tk.Tk):
                   "-b:v 2000k -maxrate 2000k -bufsize 4000k "
                   "-g 50 -keyint_min 50 -sc_threshold 0")
 
+        # Give up on a connection that stops answering, so the script's loop
+        # reconnects instead of waiting for ever. Without this, a network
+        # change or drop leaves ffmpeg hung and the camera off-line until
+        # someone restarts it. (-stimeout before ffmpeg 5.0, as for recording.)
+        ff = self.ffmpeg or find_ffmpeg() or "ffmpeg"
+        old_ffmpeg = (ffmpeg_major(ff) or 99) < 5
+        rtsp_in = (f'-rtsp_transport tcp {"-stimeout" if old_ffmpeg else "-timeout"} '
+                   f'15000000 -fflags +genpts -i "{self._rtsp()}"')
+
         if mode == "push":
             # Send the stream out to the streaming server. This is an outgoing
             # connection, so it works from sites that nothing can reach into.
-            cmd = (f'ffmpeg -rtsp_transport tcp -fflags +genpts -i "{self._rtsp()}" '
-                   f'-map 0:v:0 {vcodec} -an '
+            # -rw_timeout: the same give-up for the connection to the server.
+            cmd = (f'{rtsp_in} -map 0:v:0 {vcodec} -an -rw_timeout 15000000 '
                    f'-f flv rtmp://{PUSH_HOST}:{PUSH_RTMP}/{stream_name}')
             watch = f"https://{PUSH_HOST}:{PUSH_HLS}/{stream_name}/index.m3u8"
         else:
-            cmd = (f'ffmpeg -rtsp_transport tcp -fflags +genpts -i "{self._rtsp()}" '
-                   f'-map 0:v:0 {vcodec} -an -f hls -hls_time 2 -hls_list_size 10 '
+            cmd = (f'{rtsp_in} -map 0:v:0 {vcodec} -an -f hls -hls_time 2 -hls_list_size 10 '
                    f'-hls_delete_threshold 6 '
                    f'-hls_flags delete_segments+append_list+omit_endlist+independent_segments '
                    f'"{folder}\\index.m3u8"')
@@ -3144,15 +3160,17 @@ class SetupApp(tk.Tk):
         bat = os.path.join(root, f"start_{stream_name}.bat")
         # "%" starts a parameter inside a .bat, so an encoded password like
         # Admin.123%24 would arrive as Admin.1234. Doubling gives a literal %.
+        find = "".join(f"{line}\r\n" for line in ffmpeg_bat_lines(ff))
         with open(bat, "w", newline="") as fh:
             fh.write(
                 "@echo off\r\n"
                 f"title NORIS - {cam_name}\r\n"
+                + find +
                 f'if not exist "{folder}" mkdir "{folder}"\r\n'
                 f'if not exist "{logs}" mkdir "{logs}"\r\n'
                 ":loop\r\n"
                 f'echo [%date% %time%] starting {stream_name} > "{logfile}"\r\n'
-                f'{cmd.replace("%", "%%")} >> "{logfile}" 2>&1\r\n'
+                f'"%FFMPEG%" {cmd.replace("%", "%%")} >> "{logfile}" 2>&1\r\n'
                 f'echo [%date% %time%] stopped - retrying in 5s >> "{logfile}"\r\n'
                 "timeout /t 5 /nobreak >nul\r\n"
                 "goto loop\r\n"

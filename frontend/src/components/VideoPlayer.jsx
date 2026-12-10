@@ -17,10 +17,33 @@ export default function VideoPlayer({ src, muted = true }) {
     if (!video || !src) { setState('error'); return }
 
     let dead = false
+    let fails = 0          // restarts in a row that never got as far as playing
+
+    const stop = () => {
+      clearTimeout(retryRef.current)
+      hlsRef.current?.destroy()
+      hlsRef.current = null
+    }
+
+    // Throw the player away and start again from the camera's address.
+    //
+    // The stream server gives each viewer a session tied to the network they
+    // connected from. After a network change (Wi-Fi to mobile data, another
+    // Wi-Fi, a VPN, a router restart) it refuses that session with 401, and
+    // retrying the old playlist can never succeed: only a fresh start, which
+    // gets a new session, does. The same cure covers a stream that vanished
+    // while the site PC reconnects. Retries slow down if it keeps failing,
+    // and after a few the tile says so while it keeps trying.
+    const restart = () => {
+      if (dead) return
+      stop()
+      fails += 1
+      setState(fails > 3 ? 'error' : 'loading')
+      retryRef.current = setTimeout(start, Math.min(500 + (fails - 1) * 2000, 10000))
+    }
 
     const start = () => {
       if (dead) return
-      setState('loading')
 
       if (Hls.isSupported()) {
         const hls = new Hls({
@@ -60,6 +83,11 @@ export default function VideoPlayer({ src, muted = true }) {
           video.play().then(() => setState('playing')).catch(() => setState('playing'))
         })
 
+        // Video is actually arriving: the stream is healthy again.
+        hls.on(Hls.Events.FRAG_BUFFERED, () => {
+          if (fails) { fails = 0; setState('playing') }
+        })
+
         // Only jump forward if we have fallen a long way behind. Frequent
         // small corrections are themselves a source of visible stutter.
         hls.on(Hls.Events.LEVEL_UPDATED, () => {
@@ -81,59 +109,58 @@ export default function VideoPlayer({ src, muted = true }) {
               video.currentTime = video.buffered.end(video.buffered.length - 1)
             }
           } catch {
-            hls.destroy()
-            setState('error')
-            retryRef.current = setTimeout(start, 3000)
+            restart()
           }
         }
 
+        let mediaRecovered = false
         hls.on(Hls.Events.ERROR, (_e, data) => {
-          const gone =
-            data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR &&
-            data.response && data.response.code === 404
+          const code = data.response?.code
 
-          if (gone) {
+          // Session refused (see restart): only a fresh start helps.
+          if (code === 401 || code === 403) { restart(); return }
+
+          if (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR && code === 404) {
             if (++missCount >= 3) rejoinLive()
             return
           }
 
           if (!data.fatal) return
 
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            if (data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
-                data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR) {
-              rejoinLive()
-            } else {
-              hls.startLoad()
-            }
-          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          // A decoding hiccup: hls.js can usually recover in place, once.
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovered) {
+            mediaRecovered = true
             hls.recoverMediaError()
-          } else {
-            hls.destroy()
-            setState('error')
-            retryRef.current = setTimeout(start, 5000)
+            return
           }
+
+          // Anything else fatal (the network dropped, the stream went away
+          // while the site PC reconnects): start over.
+          restart()
         })
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        // Safari plays HLS itself and handles its own sessions.
         video.src = src
         video.addEventListener('loadedmetadata', () => {
+          fails = 0
           video.play().then(() => setState('playing')).catch(() => setState('playing'))
-        })
-        video.addEventListener('error', () => {
-          setState('error')
-          retryRef.current = setTimeout(start, 5000)
-        })
+        }, { once: true })
+        video.addEventListener('error', restart, { once: true })
       } else {
         setState('error')
       }
     }
 
+    // Back online after a drop or a network switch: reconnect straight away
+    // rather than waiting for the old connection to time out.
+    const onOnline = () => { fails = 0; restart() }
+    window.addEventListener('online', onOnline)
+
     start()
     return () => {
       dead = true
-      clearTimeout(retryRef.current)
-      hlsRef.current?.destroy()
-      hlsRef.current = null
+      window.removeEventListener('online', onOnline)
+      stop()
     }
   }, [src])
 
