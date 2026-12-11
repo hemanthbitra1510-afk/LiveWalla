@@ -186,6 +186,7 @@
   ('tkinter.constants',
    'C:\\Python314\\Lib\\tkinter\\constants.py',
    'PYMODULE'),
+  ('tkinter.font', 'C:\\Python314\\Lib\\tkinter\\font.py', 'PYMODULE'),
   ('tkinter.messagebox',
    'C:\\Python314\\Lib\\tkinter\\messagebox.py',
    'PYMODULE'),

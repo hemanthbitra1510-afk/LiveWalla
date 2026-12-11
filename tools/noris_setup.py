@@ -29,6 +29,7 @@ import os
 import re
 import sys
 import json
+import math
 import time
 import queue
 import shutil
@@ -37,6 +38,7 @@ import ctypes
 import subprocess
 import threading
 import ipaddress
+import itertools
 import collections
 from datetime import datetime, timedelta, timezone
 import urllib.error
@@ -45,6 +47,7 @@ from urllib.parse import urlsplit
 import webbrowser
 import tkinter as tk
 from tkinter import ttk, messagebox
+import tkinter.font as tkfont
 
 # ---------------------------------------------------------------- settings
 APP_TITLE    = "Live Walla Setup"
@@ -65,21 +68,49 @@ PUSH_RTMP    = 1935      # the PC pushes here
 PUSH_HLS     = 8888      # viewers watch from here (https)
 
 # ---------------------------------------------------------------- palette
-# Warm off-white with navy text and a gold accent, matching the website.
-BG      = "#f5f2ec"   # window background
-PANEL   = "#ffffff"   # cards
-PANEL_2 = "#ebe6dc"   # input wells, log
-LINE    = "#e0d9cb"   # borders
-GOLD    = "#a8781f"
-GOLD_D  = "#8c6317"
-CREAM   = "#16263d"   # headings (dark on light)
-TEXT    = "#1b2a40"
-MUTED   = "#6d7d93"
-OK      = "#16794a"
-WARN    = "#a86a10"
-BAD     = "#c0392b"
-VIDEO   = "#16263d"   # preview background, the same navy as the headings
-VIDEO_T = "#c3ccd8"   # text shown on the preview background
+# Deep navy with blue accents, matching the website's dark theme.
+BG        = "#070d1d"   # window background
+SIDEBAR   = "#0d1631"   # sidebar, title bars, status bar
+PANEL     = "#111b37"   # cards
+PANEL_2   = "#0a1229"   # input wells, log
+LINE      = "#1f2b4f"   # borders
+LINE_2    = "#2e3f6e"   # borders on hover
+ACCENT    = "#38bdf8"   # sky blue: "working on it", links
+ACCENT_D  = "#0ea5e9"
+PRIMARY   = "#2563eb"   # main buttons, the brand mark
+PRIMARY_H = "#3b7bf5"
+ACTIVE    = "#1a2f6b"   # the chosen menu item, site or button
+ACTIVE_H  = "#22397d"
+ACTIVE_L  = "#3d63c4"   # its border
+HEADING   = "#eef3fb"   # headings
+TEXT      = "#d3ddee"
+MUTED     = "#8291ad"
+FAINT     = "#5a6782"
+LABEL     = "#8ea3c8"   # small capital labels over fields
+COUNT     = "#22d3ee"   # camera counts in the Sites list
+OK        = "#2dd4bf"
+WARN      = "#fbbf24"
+BAD       = "#f87171"
+LIVE      = "#ff4d5e"
+VIDEO     = "#0d1735"   # picture area before video arrives
+VIDEO_T   = "#b4c2dc"   # text shown on the picture area
+CHIP      = "#0a1024"   # name, state and time chips over the picture
+ART       = "#1b2a55"   # faint drawing on an empty picture area
+
+def _windows_animates():
+    """Whether Windows' "Animation effects" setting is on (Settings >
+    Accessibility > Visual effects). With it off, everything changes at once."""
+    try:
+        on = ctypes.c_int(1)
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)
+        return bool(on.value)
+    except Exception:
+        return True
+
+
+ANIMATE      = _windows_animates()
+ANIM_S       = 0.26 if ANIMATE else 0.001   # how long the menu highlight and pages glide
+ANIM_STEP_MS = 15
 
 # ---------------------------------------------------------------- preview
 PV_FPS       = 12     # plenty to judge a camera, light on this PC
@@ -137,6 +168,24 @@ F_BODY = ("Segoe UI", 10)
 F_SM   = ("Segoe UI", 9)
 F_LBL  = ("Segoe UI Semibold", 8)
 F_MONO = ("Consolas", 9)
+F_NAV      = ("Segoe UI", 11)
+F_NAV_ON   = ("Segoe UI Semibold", 11)
+F_SITE     = ("Segoe UI", 10)
+F_SITE_ON  = ("Segoe UI Semibold", 10)
+F_NAME     = ("Segoe UI Semibold", 10)
+F_CHIP     = ("Segoe UI Semibold", 8)
+F_CHIP_B   = ("Segoe UI Semibold", 9)
+F_TIME     = ("Consolas", 8)
+F_CREDIT   = ("Segoe UI", 8)
+F_CREDIT_B = ("Segoe UI Semibold", 8)
+F_HERO     = ("Segoe UI Semibold", 27)     # the sign-in screen's headline
+F_LEAD     = ("Segoe UI", 11)
+F_PILL     = ("Segoe UI Semibold", 9)
+F_CARD_H   = ("Segoe UI Semibold", 19)
+F_INPUT    = ("Segoe UI", 11)
+F_BTN      = ("Segoe UI Semibold", 11)
+F_MINI     = ("Segoe UI Semibold", 7)      # labels on the small camera pictures
+F_MINI_B   = ("Segoe UI", 6, "bold")
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -685,40 +734,149 @@ def stop_recorder(stream):
     time.sleep(1)                             # let go of the file being written
 
 
+# ================================================================ motion
+_TWEENS = {}                       # key -> the running tween's number
+_TWEEN_NO = itertools.count(1)
+
+
+def ease(t):
+    """Soft: quick to start, settling gently (a cubic ease-out)."""
+    return 1 - (1 - t) ** 3
+
+
+def tween(widget, key, dur, step, done=None, eased=True):
+    """Call step(e) as e goes from 0 to 1 over dur seconds, every
+    ANIM_STEP_MS, eased unless eased=False; then done(). A tween with the
+    same key replaces one still running. Stops quietly if what it changes is
+    closed meanwhile. With Windows' animations off, it jumps to the end."""
+    no = _TWEENS[key] = next(_TWEEN_NO)
+    t0 = time.monotonic()
+
+    def tick():
+        if _TWEENS.get(key) != no:
+            return
+        t = min(1.0, (time.monotonic() - t0) / dur) if ANIMATE and dur > 0 else 1.0
+        try:
+            step(ease(t) if eased else t)
+            if t < 1:
+                widget.after(ANIM_STEP_MS, tick)
+                return
+        except tk.TclError:
+            _TWEENS.pop(key, None)
+            return
+        _TWEENS.pop(key, None)
+        if done:
+            done()
+
+    tick()
+
+
+def stop_tween(key):
+    _TWEENS.pop(key, None)
+
+
 # ================================================================ widgets
+_FONTS = {}
+
+
+def text_width(text, font):
+    """How many pixels `text` takes in `font`."""
+    f = _FONTS.get(font)
+    if f is None:
+        f = _FONTS[font] = tkfont.Font(font=font)
+    return f.measure(text)
+
+
+def line_height(font):
+    """The height of one line of `font`, in pixels."""
+    f = _FONTS.get(font)
+    if f is None:
+        f = _FONTS[font] = tkfont.Font(font=font)
+    return f.metrics("linespace")
+
+
+def elide(text, font, room):
+    """`text`, cut short with an ellipsis if it is wider than `room` pixels."""
+    if text_width(text, font) <= room:
+        return text
+    while text and text_width(text + "…", font) > room:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def round_rect(cv, x1, y1, x2, y2, r, **kw):
+    """A rounded rectangle on a canvas (a smoothed polygon: tkinter has none)."""
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    pts = (x1 + r, y1, x1 + r, y1, x2 - r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+           x2, y1 + r, x2, y2 - r, x2, y2 - r, x2, y2, x2 - r, y2, x2 - r, y2,
+           x1 + r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y2 - r, x1, y1 + r,
+           x1, y1 + r, x1, y1)
+    return cv.create_polygon(pts, smooth=True, **kw)
+
+
+def logo(parent, size=40):
+    """The brand mark: the website's video-camera icon on a blue gradient
+    square, with smoothed edges (see "glass" below)."""
+    bg = parent.cget("bg")
+    cv = tk.Canvas(parent, width=size, height=size, bg=bg, highlightthickness=0, bd=0)
+    scene = Scene(size, size, bg)
+    scene.add(brand_mark((0, 0, size, size), glow=False))
+    cv.picture = scene.picture((0, 0, size, size))      # kept: tkinter drops unreferenced images
+    cv.create_image(0, 0, image=cv.picture, anchor="nw")
+    return cv
+
+
+def avatar(parent, name, size=34):
+    """The user's initials in a round badge."""
+    cv = tk.Canvas(parent, width=size, height=size, bg=parent.cget("bg"),
+                   highlightthickness=0, bd=0)
+    cv.create_oval(1, 1, size - 1, size - 1, fill=ACTIVE, outline=ACTIVE_L)
+    initials = "".join(w[0] for w in (name or "").split()[:2]).upper() or "?"
+    cv.create_text(size / 2, size / 2, text=initials, fill="#ffffff",
+                   font=("Segoe UI Semibold", 9))
+    return cv
+
+
 class Btn(tk.Frame):
     """Flat button with a hover state — tkinter's own looks dated."""
 
+    # background, text, hover background, border. None: the colour it sits on.
     KINDS = {
-        "primary": (GOLD, "#ffffff", GOLD_D),
-        "ghost":   (PANEL, TEXT, "#f0ece3"),
-        "quiet":   (BG, MUTED, "#ece7dd"),
+        "primary": (PRIMARY, "#ffffff", PRIMARY_H, PRIMARY),
+        "ghost":   ("#101a36", TEXT, "#18264d", LINE),
+        "quiet":   (None, MUTED, "#16213f", None),
+        "on":      (ACTIVE, "#ffffff", ACTIVE_H, ACTIVE_L),   # the chosen one of a row
     }
 
     def __init__(self, parent, text, command, kind="ghost", width=None, small=False, **kw):
-        self.bg, self.fg, self.hover = self.KINDS[kind]
-        super().__init__(parent, bg=self.bg, highlightthickness=0, **kw)
+        try:
+            self.base = parent.cget("bg")
+        except tk.TclError:
+            self.base = BG
+        super().__init__(parent, highlightthickness=1, **kw)
         self.command = command
         self.enabled = True
-        self.lbl = tk.Label(self, text=text, bg=self.bg, fg=self.fg,
-                            font=("Segoe UI Semibold", 10), cursor="hand2",
-                            padx=11 if small else 18, pady=4 if small else 9)
+        self.lbl = tk.Label(self, text=text, font=("Segoe UI Semibold", 9 if small else 10),
+                            cursor="hand2", padx=11 if small else 18, pady=4 if small else 8)
         if width:
             self.lbl.configure(width=width)
-        self.lbl.pack()
+        self.lbl.pack(fill="both", expand=True)
+        self.set_kind(kind)
         for w in (self, self.lbl):
             w.bind("<Enter>", self._on)
             w.bind("<Leave>", self._off)
             w.bind("<Button-1>", self._click)
 
+    def _paint(self, bg, line):
+        self.configure(bg=bg, highlightbackground=line, highlightcolor=line)
+        self.lbl.configure(bg=bg, fg=self.fg if self.enabled else MUTED)
+
     def _on(self, _e=None):
         if self.enabled:
-            self.configure(bg=self.hover)
-            self.lbl.configure(bg=self.hover)
+            self._paint(self.hover, self.hover_line)
 
     def _off(self, _e=None):
-        self.configure(bg=self.bg)
-        self.lbl.configure(bg=self.bg)
+        self._paint(self.bg, self.line)
 
     def _click(self, _e=None):
         if self.enabled and self.command:
@@ -734,9 +892,11 @@ class Btn(tk.Frame):
 
     def set_kind(self, kind):
         """Restyle, e.g. to mark the chosen one of a row of buttons."""
-        self.bg, self.fg, self.hover = self.KINDS[kind]
-        self.configure(bg=self.bg)
-        self.lbl.configure(bg=self.bg, fg=self.fg if self.enabled else MUTED)
+        bg, self.fg, self.hover, line = self.KINDS[kind]
+        self.bg = bg or self.base
+        self.line = line or self.bg
+        self.hover_line = LINE_2 if kind == "ghost" else (line or self.hover)
+        self._paint(self.bg, self.line)
 
 
 def card(parent, **kw):
@@ -746,13 +906,990 @@ def card(parent, **kw):
 
 def entry(parent, value="", show=None, width=26):
     e = tk.Entry(parent, width=width, show=show, bg=PANEL_2, fg=TEXT,
-                 insertbackground=GOLD, relief="flat", font=F_BODY,
+                 insertbackground=ACCENT, relief="flat", font=F_BODY,
                  highlightthickness=1, highlightbackground=LINE,
-                 highlightcolor=GOLD, disabledbackground=BG,
-                 disabledforeground=MUTED)
+                 highlightcolor=ACCENT, disabledbackground=SIDEBAR,
+                 disabledforeground=FAINT, selectbackground=PRIMARY,
+                 selectforeground="#ffffff")
     if value:
         e.insert(0, value)
     return e
+
+
+# ================================================================ glass
+# The sign-in screen is the website's: panes of frosted glass over a navy
+# background lit blue from the top left and teal from the bottom right.
+# tkinter has no see-through widgets, so the glass is painted the way a
+# browser composes it: each pixel is worked out from what lies beneath, and
+# every rounded edge is smoothed. Broad areas change slowly, so they are
+# worked out every few pixels and enlarged; edges, corners and small parts
+# are worked out pixel by pixel.
+
+GLASS_STEP   = 4                               # px between worked-out points
+GLASS        = ((23, 34, 64), .50)             # the website's --glass
+GLASS_TOP    = ((22, 33, 64), .72)             # its taller panes: --panel-bg
+GLASS_BOTTOM = ((13, 21, 44), .62)
+GLASS_LINE   = ((148, 170, 220), .14)          # 1 px border
+GLASS_HI     = ((255, 255, 255), .05)          # light along the top edge
+GLASS_SHADOW = (18, 50, -26, (0, 0, 0), .85)   # as CSS box-shadow: dy, blur, spread
+FIELD        = ((8, 14, 32), .45)              # text boxes
+FIELD_ON     = ((36, 51, 90), .55)             # ... while typing
+FIELD_LINE   = ((148, 170, 220), .16)
+FIELD_LINE_H = ((148, 170, 220), .24)          # ... under the mouse
+FIELD_RING   = (3, (56, 189, 248), .30)        # ... while typing: width, colour, alpha
+SKY          = (56, 189, 248)
+INK          = "#7dd3fc"                       # the website's --primary-ink
+TEXT_2       = "#b6c2d9"
+BTN_STOPS    = ((0, (14, 165, 233)), (1, (37, 99, 235)))
+BRAND_STOPS  = ((0, (56, 189, 248)), (.6, (37, 99, 235)), (1, (79, 70, 229)))
+TILE_STOPS   = ((0, (21, 34, 74)), (.55, (13, 23, 53)), (1, (10, 18, 41)))
+
+
+def _rgb(c):
+    c = c.lstrip("#")
+    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16))
+
+
+def _hex(c):
+    return "#%02x%02x%02x" % tuple(min(255, max(0, int(v + .5))) for v in c)
+
+
+def _mix(a, b, t):
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+
+
+def _sat_matrix(s):
+    return ((.213 + .787 * s, .715 - .715 * s, .072 - .072 * s),
+            (.213 - .213 * s, .715 + .285 * s, .072 - .072 * s),
+            (.213 - .213 * s, .715 - .715 * s, .072 + .928 * s))
+
+
+SAT = _sat_matrix(1.5)      # the website's glass: saturate(150%) on what is behind
+
+
+def _clamp(v):
+    return 0.0 if v < 0 else 255.0 if v > 255 else v
+
+
+def _saturate(c):
+    """The CSS saturate() filter, as the website's glass applies it to what is behind."""
+    r, g, b = c
+    (a0, a1, a2), (b0, b1, b2), (c0, c1, c2) = SAT
+    return (_clamp(a0 * r + a1 * g + a2 * b), _clamp(b0 * r + b1 * g + b2 * b),
+            _clamp(c0 * r + c1 * g + c2 * b))
+
+
+def _cov(d):
+    """How much of a pixel a shape covers, from the pixel centre's distance
+    to the shape's edge (negative inside): what makes edges smooth."""
+    return 0.0 if d >= .5 else 1.0 if d <= -.5 else .5 - d
+
+
+def _rr_sdf(x, y, x1, y1, x2, y2, r):
+    """Distance from (x, y) to the edge of a rounded rectangle, negative inside."""
+    qx = abs(x - (x1 + x2) / 2) - ((x2 - x1) / 2 - r)
+    qy = abs(y - (y1 + y2) / 2) - ((y2 - y1) / 2 - r)
+    if qx > 0 and qy > 0:
+        return math.sqrt(qx * qx + qy * qy) - r
+    return (qx if qx > qy else qy) - r
+
+
+def _seg_dist(px, py, ax, ay, bx, by):
+    """Distance from (px, py) to the line segment a-b."""
+    dx, dy = bx - ax, by - ay
+    t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)
+    t = 0.0 if t < 0 else 1.0 if t > 1 else t
+    return math.hypot(px - ax - t * dx, py - ay - t * dy)
+
+
+def _stops(stops, t):
+    """The colour at t (0 to 1) along gradient stops ((t, rgb), ...)."""
+    if t <= stops[0][0]:
+        return stops[0][1]
+    for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
+        if t <= t1:
+            return _mix(c0, c1, (t - t0) / (t1 - t0))
+    return stops[-1][1]
+
+
+def linear(box, deg, stops):
+    """A CSS linear-gradient(deg, stops) over box: a function (x, y) -> rgb."""
+    x1, y1, x2, y2 = box
+    ux, uy = math.sin(math.radians(deg)), -math.cos(math.radians(deg))
+    span = abs((x2 - x1) * ux) + abs((y2 - y1) * uy)
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    lut = [_stops(stops, i / 1023) for i in range(1024)]     # looked up: it's per pixel
+
+    def at(x, y):
+        i = int((((x - cx) * ux + (y - cy) * uy) / span + .5) * 1023 + .5)
+        return lut[0 if i < 0 else 1023 if i > 1023 else i]
+    return at
+
+
+def opaque(colours):
+    """A fill that hides what is beneath: colours(x, y) at full strength."""
+    return lambda x, y: (colours(x, y), 1.0)
+
+
+def vglass(box, top, bottom):
+    """A glass tint that changes from top to bottom of box."""
+    y1, y2 = box[1], box[3]
+    (c1, a1), (c2, a2) = top, bottom
+
+    def at(_x, y):
+        t = min(1.0, max(0.0, (y - y1) / (y2 - y1)))
+        return _mix(c1, c2, t), a1 + (a2 - a1) * t
+    at.rows = True              # the same all along a row
+    return at
+
+
+def tile_fill(box):
+    """The website's empty camera tile: a navy gradient, lighter in the middle."""
+    x1, y1, x2, y2 = box
+    grad = linear(box, 165, TILE_STOPS)
+    cx, cy = (x1 + x2) / 2, y1 + .42 * (y2 - y1)
+    rx, ry = .853 * (x2 - x1), .716 * (y2 - y1)      # CSS "ellipse at 50% 42%"
+
+    def at(x, y):
+        c = grad(x, y)
+        dx, dy = (x - cx) / rx, (y - cy) / ry
+        t = math.sqrt(dx * dx + dy * dy) / .70
+        return (_mix(c, (59, 89, 160), .28 * (1 - t)) if t < 1 else c), 1.0
+    return at
+
+
+def _clip_out(seg, boxes):
+    """The parts of line segment (x1, y1, x2, y2) outside every box."""
+    parts = [seg]
+    for bx1, by1, bx2, by2 in boxes:
+        kept = []
+        for ax, ay, bx, by in parts:
+            dx, dy = bx - ax, by - ay
+            t0, t1 = 0.0, 1.0           # Liang-Barsky: where the segment is inside the box
+            for p, q in ((-dx, ax - bx1), (dx, bx2 - ax), (-dy, ay - by1), (dy, by2 - ay)):
+                if p == 0:
+                    if q < 0:
+                        t0, t1 = 1.0, 0.0
+                elif p < 0:
+                    t0 = max(t0, q / p)
+                else:
+                    t1 = min(t1, q / p)
+            if t0 >= t1:
+                kept.append((ax, ay, bx, by))
+                continue
+            if t0 > 0:
+                kept.append((ax, ay, ax + dx * t0, ay + dy * t0))
+            if t1 < 1:
+                kept.append((ax + dx * t1, ay + dy * t1, bx, by))
+        parts = kept
+    return parts
+
+
+def _stroke(half, d, k):
+    return max(0.0, min(1.0, half + .5 - d * k))
+
+
+def video_ink(cx, cy, size, width=2.0):
+    """The website's video-camera icon (drawn on a 24-unit grid), size px
+    wide and centred on (cx, cy): a function (x, y) -> how much ink."""
+    k = size / 24
+    ox, oy = cx - 12 * k, cy - 12 * k
+    half = width * k / 2
+    lens = ((16, 13), (21.2, 16.5), (22, 16.1), (22, 7.9), (21.2, 7.5), (16, 10.5))
+    segs = tuple((a[0], a[1], b[0], b[1]) for a, b in zip(lens, lens[1:]))
+
+    def ink(x, y):
+        gx, gy = (x - ox) / k, (y - oy) / k
+        if not (-1 < gx < 25 and 3 < gy < 21):
+            return 0.0
+        d = abs(_rr_sdf(gx, gy, 2, 6, 16, 18, 2))
+        for s in segs:
+            d = min(d, _seg_dist(gx, gy, *s))
+        return _stroke(half, d, k)
+    return ink
+
+
+def check_ink(cx, cy, size, width=2.0):
+    """The website's tick-in-a-circle icon, as video_ink draws its camera."""
+    k = size / 24
+    ox, oy = cx - 12 * k, cy - 12 * k
+    half = width * k / 2
+
+    def ink(x, y):
+        gx, gy = (x - ox) / k, (y - oy) / k
+        d = min(abs(math.hypot(gx - 12, gy - 12) - 10),
+                _seg_dist(gx, gy, 9, 12, 11, 14), _seg_dist(gx, gy, 11, 14, 15, 10))
+        return _stroke(half, d, k)
+    return ink
+
+
+class Shape:
+    """A rounded rectangle painted on a Scene: a pane of glass, a text box,
+    a chip, an icon.
+
+    fill    (rgb, alpha) laid over what is beneath, or a function (x, y) ->
+            (rgb, alpha). frost: see what is beneath as frosted glass does.
+    line    a 1 px border (rgb, alpha); hi: light along the top edge.
+    shadow  (dy, blur, spread, rgb, alpha), as CSS box-shadow.
+    ring    (width, rgb, alpha): an outline around the outside.
+    ink     (rgb, function (x, y) -> amount): strokes on top, e.g. an icon,
+            within ink_box (or anywhere, with no ink_box).
+    own     painted whole, pixel by pixel, in a picture of its own, for parts
+            that change as they are used. Any other shape is part of the
+            broad painting, so its box must lie on that painting's grid.
+    solid   the fill hides what is beneath, so the middle is quick to paint.
+    """
+
+    def __init__(self, box, r, fill=None, line=None, hi=None, shadow=None, ring=None,
+                 frost=False, ink=None, ink_box=None, own=False, solid=False, reach=0,
+                 tag=None):
+        self.box = box = tuple(int(v) for v in box)
+        self.r = r
+        self.fill, self.line, self.hi, self.shadow, self.ring = fill, line, hi, shadow, ring
+        self.frost, self.ink, self.ink_box = frost, ink, ink_box
+        self.own, self.solid, self.tag = own, solid, tag
+        self.bright = 1.0             # >1: lit, as the website's buttons under the mouse
+        self.opacity = 1.0            # <1: faded, as a button that can't be pressed
+        self.owner = None             # a GlassField or GlassButton that paints it
+        x1, y1, x2, y2 = box
+        self.cx, self.cy = (x1 + x2) / 2, (y1 + y2) / 2
+        self.hx, self.hy = (x2 - x1) / 2 - r, (y2 - y1) / 2 - r
+        self.margin = m = 1 + max(reach, ring[0] if ring else 0)
+        rx1, ry1, rx2, ry2 = x1 - m, y1 - m, x2 + m, y2 + m
+        if shadow:
+            dy, blur, spread = shadow[:3]
+            self.sig = max(.5, blur / 2) * math.sqrt(2)
+            self.sx1, self.sx2 = x1 - spread, x2 + spread
+            self.sy1, self.sy2 = y1 - spread + dy, y2 + spread + dy
+            m = 1.5 * blur
+            rx1, ry1 = min(rx1, self.sx1 - m), min(ry1, self.sy1 - m)
+            rx2, ry2 = max(rx2, self.sx2 + m), max(ry2, self.sy2 + m)
+            self._gx, self._gy = {}, {}
+        self.rx1, self.ry1, self.rx2, self.ry2 = rx1, ry1, rx2, ry2   # all it touches
+
+    def sdf(self, x, y):
+        qx = abs(x - self.cx) - self.hx
+        qy = abs(y - self.cy) - self.hy
+        if qx > 0 and qy > 0:
+            return math.sqrt(qx * qx + qy * qy) - self.r
+        return (qx if qx > qy else qy) - self.r
+
+    def _shade(self, x, y):
+        """How much shadow falls at (x, y): a blurred rectangle, worked out
+        across and down separately, and remembered."""
+        gx = self._gx.get(x)
+        if gx is None:
+            gx = self._gx[x] = .5 * (math.erf((self.sx2 - x) / self.sig)
+                                     - math.erf((self.sx1 - x) / self.sig))
+        gy = self._gy.get(y)
+        if gy is None:
+            gy = self._gy[y] = .5 * (math.erf((self.sy2 - y) / self.sig)
+                                     - math.erf((self.sy1 - y) / self.sig))
+        return gx * gy
+
+    def row(self, y):
+        """What the broad painting needs of this shape along row y, worked out
+        once: (shape, its qy, its tint as (frost, keep, add r, g, b), its
+        shadow's share down here). The tint is None when it changes along
+        the row or hides what is beneath."""
+        tint = None
+        f = self.fill
+        if not self.own and f is not None and (not callable(f) or getattr(f, "rows", False)):
+            rgb, a = f(0, y) if callable(f) else f
+            if a < 1:
+                tint = (self.frost, 1 - a, a * rgb[0], a * rgb[1], a * rgb[2])
+        gy = None
+        if self.shadow:
+            gy = self._gy.get(y)
+            if gy is None:
+                gy = self._gy[y] = .5 * (math.erf((self.sy2 - y) / self.sig)
+                                         - math.erf((self.sy1 - y) / self.sig))
+        return self, abs(y - self.cy) - self.hy, tint, gy
+
+    def _fill(self, c, x, y):
+        f = self.fill
+        if f is None:
+            return c
+        rgb, a = f(x, y) if callable(f) else f
+        if a >= 1:
+            return rgb
+        return _mix(_saturate(c) if self.frost else c, rgb, a)
+
+    def broad(self, c, x, y):
+        """paint(), for the broad painting: without the edge details, which
+        are painted pixel by pixel afterwards, and of an own shape only its
+        shadow, since it covers itself with a picture of its own."""
+        cov = 0.0 if self.own else _cov(self.sdf(x, y))
+        if cov >= 1:
+            return self._fill(c, x, y)
+        out = c
+        if self.shadow:
+            s = self._shade(x, y)
+            if s > .001:
+                out = _mix(c, self.shadow[3], self.shadow[4] * s)
+        return out if cov <= 0 else _mix(out, self._fill(c, x, y), cov)
+
+    def paint(self, c, x, y):
+        """The colour of the pixel centred on (x, y) once this shape is laid
+        over colour c."""
+        d = self.sdf(x, y)
+        cov = _cov(d)
+        out = c
+        if cov < 1:
+            if self.shadow:
+                s = self._shade(x, y)
+                if s > .001:
+                    out = _mix(out, self.shadow[3], self.shadow[4] * s)
+            if self.ring:
+                w, rgb, a = self.ring
+                rc = _cov(d - w)
+                if rc > cov:
+                    out = _mix(out, rgb, a * (rc - cov) / (1 - cov))
+            if cov <= 0:
+                return out
+        col = self._fill(c, x, y)
+        if d > -2.5:
+            if self.hi and y - self.box[1] < self.r + 2:
+                # CSS "inset 0 1px 0": inside the border, the strip the shape
+                # leaves when moved down a pixel.
+                hb = _cov(d + 1) - _cov(self.sdf(x, y - 1) + 1)
+                if hb > 0:
+                    col = _mix(col, self.hi[0], self.hi[1] * min(1.0, hb / cov))
+            if self.line:
+                band = cov - _cov(d + 1)
+                if band > 0:
+                    col = _mix(col, self.line[0], self.line[1] * min(1.0, band / cov))
+        if self.ink:
+            k = self.ink[1](x, y)
+            if k > 0:
+                col = _mix(col, self.ink[0], k)
+        if self.bright != 1:
+            b = self.bright
+            col = (min(255.0, col[0] * b), min(255.0, col[1] * b), min(255.0, col[2] * b))
+        k = cov * self.opacity
+        return col if k >= 1 else _mix(out, col, k)
+
+    def span(self, y, inset=2.5):
+        """The stretch of row y deeper inside this shape than `inset`, clear
+        of its edge details: (from x, to x), or None."""
+        if self.hi and y - self.box[1] < 3:
+            return None
+        ri = self.r - inset
+        qy = abs(y - self.cy) - self.hy
+        if qy <= 0 and ri >= 0:
+            half = self.hx + ri
+        elif 0 < qy <= ri:
+            half = self.hx + math.sqrt(ri * ri - qy * qy)
+        else:
+            return None
+        return (self.cx - half, self.cx + half) if half > 0 else None
+
+    def quick(self, scene, margin=1):
+        """For Scene.picture: a fast colour for pixels away from this shape's
+        edge. Inside a solid own shape: its fill; outside one, beyond its
+        ring, the broad painting, which leaves it out. Inside or outside any
+        other: the broad painting, once far enough from the edge that its
+        coarse points (up to 3 px away) fall on the same side. None: work the
+        pixel out."""
+        ib = self.ink_box
+        ink = self.ink[1] if self.ink else None
+
+        def at(x, y):
+            d = self.sdf(x, y)
+            if self.own:
+                if d > margin - .5:     # beyond its ring: the broad painting leaves it out
+                    return scene.block(x, y)
+                if ink and ink(x, y) > 0:
+                    return None
+                if self.fill is None:   # an icon: away from its strokes, nothing to see
+                    return scene.block(x, y)
+                if d < -2.5 and self.solid and self.opacity >= 1:
+                    col = self._fill(None, x, y)
+                    b = self.bright
+                    return col if b == 1 else (min(255.0, col[0] * b), min(255.0, col[1] * b),
+                                               min(255.0, col[2] * b))
+                return None
+            if ib and ib[0] <= x < ib[2] and ib[1] <= y < ib[3] and ink(x, y) > 0:
+                return None
+            if -3.5 <= d <= 3.5:
+                return None
+            return scene.block(x, y)
+        return at
+
+    def memo_key(self, x, y, step=GLASS_STEP):
+        """Along the straight stretches of this shape's edge the colour
+        changes too slowly to see over a few pixels: one worked-out pixel
+        stands for `step` of them. A key for those pixels, or None."""
+        if self.ink:
+            return None
+        if abs(x - self.cx) - self.hx <= -2:          # the top or bottom edge
+            return 0, int(x) // step, y
+        if abs(y - self.cy) - self.hy <= -2:          # a side
+            return 1, x, int(y) // step
+        return None
+
+    def parts(self, step=GLASS_STEP):
+        """What to paint pixel by pixel, as (box, stride across, stride down).
+        An own shape: all of it. Any other: its corners and its 1-2 px edges,
+        which the broad painting can't show, the straight ones worked out
+        every `step` px, as the broad painting is."""
+        x1, y1, x2, y2 = self.box
+        if self.own:
+            m = self.margin
+            return [((x1 - m, y1 - m, x2 + m, y2 + m), 1, 1)]
+        k = -(-(int(math.ceil(self.r)) + 2) // step) * step
+        out = [((x1, y1, x1 + k, y1 + k), 1, 1), ((x2 - k, y1, x2, y1 + k), 1, 1),
+               ((x1, y2 - k, x1 + k, y2), 1, 1), ((x2 - k, y2 - k, x2, y2), 1, 1)]
+        if x2 - x1 > 2 * k:
+            out += [((x1 + k, y1, x2 - k, y1 + 2), step, 1),
+                    ((x1 + k, y2 - 1, x2 - k, y2), step, 1)]
+        if y2 - y1 > 2 * k:
+            out += [((x1, y1 + k, x1 + 1, y2 - k), 1, step),
+                    ((x2 - 1, y1 + k, x2, y2 - k), 1, step)]
+        if self.ink_box:
+            out.append((self.ink_box, 1, 1))
+        return out
+
+
+class Scene:
+    """A painted backdrop, w × h, with Shapes laid on it back to front.
+    orbs: lights, as CSS radial-gradient: (x, y, rx, ry, stop, rgb, alpha)."""
+
+    def __init__(self, w, h, base=BG, orbs=()):
+        self.w, self.h = w, h
+        self.base = _rgb(base)
+        self.orbs = orbs
+        self.shapes = []
+        self.low = None               # the broad painting: (width, step, values)
+
+    def add(self, shape):
+        self.shapes.append(shape)
+        return shape
+
+    def ground(self, x, y):
+        c = self.base
+        for cx, cy, rx, ry, stop, rgb, a in self.orbs:
+            dx, dy = (x - cx) / rx, (y - cy) / ry
+            t = math.sqrt(dx * dx + dy * dy) / stop
+            if t < 1:
+                c = _mix(c, rgb, a * (1 - t))
+        return c
+
+    def at(self, x, y, shapes=None):
+        """The colour of the pixel centred on (x, y)."""
+        c = self.ground(x, y)
+        for s in self.shapes if shapes is None else shapes:
+            if s.rx1 <= x < s.rx2 and s.ry1 <= y < s.ry2:
+                c = s.paint(c, x, y)
+        return c
+
+    def block(self, x, y):
+        """The broad painting's colour at (x, y)."""
+        lw, step, vals = self.low
+        i = ((int(y) // step) * lw + int(x) // step) * 3
+        return vals[i], vals[i + 1], vals[i + 2]
+
+    @staticmethod
+    def _image(w, h, vals):
+        return tk.PhotoImage(data=b"P6\n%d %d\n255\n" % (w, h) + bytes(vals), format="PPM")
+
+    def backdrop(self, step=GLASS_STEP):
+        """The broad painting: the whole scene, worked out every `step` px
+        without edge details, and enlarged. Its sums are written out here
+        rather than calling paint(): there are tens of thousands of points."""
+        lw, lh = -(-self.w // step), -(-self.h // step)
+        vals = []
+        put, sqrt = vals.extend, math.sqrt
+        (a0, a1, a2), (b0, b1, b2), (c0, c1, c2) = SAT
+        for j in range(lh):
+            y = j * step + step / 2
+            orbs = [(cx, rx, ((y - cy) / ry) ** 2, stop, rgb, a)
+                    for cx, cy, rx, ry, stop, rgb, a in self.orbs]
+            rows = [s.row(y) for s in self.shapes if s.ry1 <= y < s.ry2]
+            # Where along the row each shape starts and stops applying.
+            reach = [(max(0, math.ceil((s.rx1 - step / 2) / step)),
+                      min(lw, math.ceil((s.rx2 - step / 2) / step))) for s, _, _, _ in rows]
+            cuts = sorted({0, lw, *(v for pair in reach for v in pair if 0 <= v <= lw)})
+            stretches = []
+            for p, q in zip(cuts, cuts[1:]):
+                stretches.append((p, q, [e for e, (ia, ib) in zip(rows, reach)
+                                         if ia <= p and q <= ib]))
+            for i, active in ((i, act) for p, q, act in stretches for i in range(p, q)):
+                x = i * step + step / 2
+                r, g, b = self.base
+                for cx, rx, dy2, stop, (lr, lg, lb), a in orbs:
+                    dx = (x - cx) / rx
+                    t = sqrt(dx * dx + dy2) / stop
+                    if t < 1:
+                        k = a * (1 - t)
+                        r, g, b = r + (lr - r) * k, g + (lg - g) * k, b + (lb - b) * k
+                for s, qy, tint, gy in active:
+                    if s.own:
+                        d = 1.0                     # its own picture covers it
+                    else:
+                        qx = abs(x - s.cx) - s.hx
+                        d = (sqrt(qx * qx + qy * qy) if qx > 0 and qy > 0
+                             else qx if qx > qy else qy) - s.r
+                    if d <= -.5 and tint:
+                        frost, keep, ar, ag, ab = tint
+                        if frost:
+                            r, g, b = (a0 * r + a1 * g + a2 * b, b0 * r + b1 * g + b2 * b,
+                                       c0 * r + c1 * g + c2 * b)
+                            r = 0.0 if r < 0 else 255.0 if r > 255 else r
+                            g = 0.0 if g < 0 else 255.0 if g > 255 else g
+                            b = 0.0 if b < 0 else 255.0 if b > 255 else b
+                        r, g, b = r * keep + ar, g * keep + ag, b * keep + ab
+                    elif d >= .5:
+                        if gy:
+                            gx = s._gx.get(x)
+                            if gx is None:
+                                gx = s._gx[x] = .5 * (math.erf((s.sx2 - x) / s.sig)
+                                                      - math.erf((s.sx1 - x) / s.sig))
+                            k = gx * gy
+                            if k > .001:
+                                (lr, lg, lb), k = s.shadow[3], s.shadow[4] * k
+                                r, g, b = r + (lr - r) * k, g + (lg - g) * k, b + (lb - b) * k
+                    else:
+                        r, g, b = s.broad((r, g, b), x, y)
+                put((int(r + .5), int(g + .5), int(b + .5)))
+        self.low = (lw, step, vals)
+        img = self._image(lw, lh, vals)
+        return img.zoom(step) if step > 1 else img
+
+    def picture(self, box, quick=None, sx=1, sy=1, solid=None):
+        """The part of the scene in box, worked out pixel by pixel (or every
+        sx across, sy down, and enlarged). quick(x, y): a faster answer
+        where it has one. solid: a solid own shape, whose middle is filled a
+        run of pixels at a time."""
+        x1, y1, x2, y2 = box
+        shapes = [s for s in self.shapes
+                  if s.rx1 < x2 and s.rx2 > x1 and s.ry1 < y2 and s.ry2 > y1]
+        xs = [x1 + i + sx / 2 for i in range(0, x2 - x1, sx)]
+        ys = [y1 + j + sy / 2 for j in range(0, y2 - y1, sy)]
+        fill_runs = solid is not None and solid.opacity >= 1 and not solid.ink
+        vals = []
+        put = vals.extend
+        memo = {}
+
+        def one(x, y, row):
+            c = quick(x, y) if quick else None
+            if c is None:
+                key = solid.memo_key(x, y) if solid is not None else None
+                c = memo.get(key) if key else None
+                if c is None:
+                    c = self.at(x, y, row)
+                    if key:
+                        memo[key] = c
+            put((int(c[0] + .5), int(c[1] + .5), int(c[2] + .5)))
+
+        for y in ys:
+            row = [s for s in shapes if s.ry1 <= y < s.ry2]
+            run = solid.span(y) if fill_runs else None
+            if run is None:
+                for x in xs:
+                    one(x, y, row)
+                continue
+            ia = max(0, min(len(xs), math.ceil(run[0] - x1 - sx / 2)))
+            ib = max(ia, min(len(xs), math.floor(run[1] - x1 - sx / 2) + 1))
+            for x in xs[:ia]:
+                one(x, y, row)
+            f, b = solid.fill, solid.bright
+            if callable(f):
+                for x in xs[ia:ib]:
+                    c = f(x, y)[0]
+                    put((int(min(255.0, c[0] * b) + .5), int(min(255.0, c[1] * b) + .5),
+                         int(min(255.0, c[2] * b) + .5)))
+            else:
+                c = f[0]
+                put((int(min(255.0, c[0] * b) + .5), int(min(255.0, c[1] * b) + .5),
+                     int(min(255.0, c[2] * b) + .5)) * (ib - ia))
+            for x in xs[ib:]:
+                one(x, y, row)
+        img = self._image(len(xs), len(ys), vals)
+        return img.zoom(sx, sy) if sx > 1 or sy > 1 else img
+
+    def paint_on(self, cv, keep):
+        """Put the scene on canvas cv. keep: a list to hold the pictures,
+        which tkinter would otherwise drop."""
+        img = self.backdrop()
+        keep.append(img)
+        cv.create_image(0, 0, image=img, anchor="nw")
+        for s in self.shapes:
+            if s.owner:                       # it paints itself, as it changes
+                s.owner.draw()
+                continue
+            quick = s.quick(self)
+            for (x1, y1, x2, y2), sx, sy in s.parts():
+                x1, y1, x2, y2 = max(0, x1), max(0, y1), min(self.w, x2), min(self.h, y2)
+                if x2 > x1 and y2 > y1:
+                    img = self.picture((x1, y1, x2, y2), quick, sx, sy)
+                    keep.append(img)
+                    cv.create_image(x1, y1, image=img, anchor="nw",
+                                    tags=(s.tag,) if s.tag else ())
+
+
+def brand_mark(box, glow=True):
+    """The website's brand mark: a video camera on a blue gradient square."""
+    x1, y1, x2, y2 = box
+    size = x2 - x1
+    return Shape(box, size * 12 / 42, fill=opaque(linear(box, 135, BRAND_STOPS)),
+                 hi=((255, 255, 255), .3), own=True, solid=True,
+                 shadow=(10, 24, -10, (37, 99, 235), .9) if glow else None,
+                 ink=((255, 255, 255), video_ink((x1 + x2) / 2, (y1 + y2) / 2, size * .52)))
+
+
+class GlassField:
+    """A text box on painted glass, as the website's: a tk.Entry on a rounded
+    well that brightens softly under the mouse and, while typing, eases into
+    blue with a ring around it."""
+
+    STEPS = 4                       # in-between pictures of each change
+
+    def __init__(self, cv, show=None):
+        self.cv = cv
+        self.entry = tk.Entry(cv, show=show, relief="flat", bd=0, highlightthickness=0,
+                              fg="#e8eef9", insertbackground=INK, insertwidth=2,
+                              font=F_INPUT, selectbackground=PRIMARY,
+                              selectforeground="#ffffff")
+        self.hover = self.focus = False
+        self.h = self.f = 0.0       # how lit it looks, 0 to 1: under the mouse, typing
+        self.scene = self.shape = self.item = self.shown = None
+        self.cache = {}
+        self.entry.bind("<FocusIn>", lambda _e: self.set(focus=True), add="+")
+        self.entry.bind("<FocusOut>", lambda _e: self.set(focus=False), add="+")
+
+    def attach(self, scene, box):
+        """Lay the field on scene at box, before the scene is painted."""
+        self.scene, self.cache, self.shown = scene, {}, None
+        under = scene.at((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        # Opaque, the colour the website's see-through field has here, so the
+        # Entry, which can't be see-through, matches it exactly.
+        self.rest = _mix(under, *FIELD)
+        self.lit = _mix(under, *FIELD_ON)
+        self.shape = scene.add(Shape(box, 10, own=True, solid=True, reach=FIELD_RING[0]))
+        self.shape.owner = self
+
+    def contains(self, x, y):
+        x1, y1, x2, y2 = self.shape.box if self.shape else (0, 0, 0, 0)
+        return x1 <= x < x2 and y1 <= y < y2
+
+    def _key(self, h, f):
+        n = self.STEPS
+        h, f = round(h * n) / n, round(f * n) / n
+        return (0.0 if f >= 1 else h), f          # fully lit, the mouse makes no difference
+
+    def _look(self, key):
+        """The picture for a look (h, f), how far it reaches beyond the
+        field (further with its ring), and the field's colour."""
+        if key not in self.cache:
+            h, f = key
+            s = self.shape
+            fill = _mix(self.rest, self.lit, f)
+            (lc, la), (hc, ha) = FIELD_LINE, FIELD_LINE_H
+            rgb, a = _mix(lc, hc, h), la + (ha - la) * h
+            s.fill = fill, 1.0
+            s.line = _mix(rgb, SKY, f), a + (1 - a) * f
+            w, ring, ra = FIELD_RING
+            s.ring = (w, ring, ra * f) if f > 0 else None
+            m = 1 + (w if f > 0 else 0)
+            x1, y1, x2, y2 = s.box
+            img = self.scene.picture((x1 - m, y1 - m, x2 + m, y2 + m), s.quick(self.scene, m),
+                                     solid=s)
+            self.cache[key] = img, m, _hex(fill)
+        return self.cache[key]
+
+    def warm_jobs(self):
+        """Work to do while nothing else is: the in-between pictures, so the
+        first change is as smooth as the rest."""
+        n = self.STEPS
+        keys = [(0.0, i / n) for i in range(1, n + 1)] + [(i / n, 0.0) for i in range(1, n + 1)]
+        return [lambda k=k: self._look(k) for k in keys]
+
+    def _show(self):
+        key = self._key(self.h, self.f)
+        if key == self.shown or self.item is None:
+            return
+        img, m, bg = self._look(key)
+        self.cv.itemconfigure(self.item, image=img)
+        self.cv.coords(self.item, self.shape.box[0] - m, self.shape.box[1] - m)
+        self.entry.configure(bg=bg)
+        self.shown = key
+
+    def draw(self):
+        x1, y1, x2, y2 = self.shape.box
+        self.h, self.f = float(self.hover), float(self.focus)
+        self.shown = self._key(self.h, self.f)
+        img, m, bg = self._look(self.shown)
+        self.item = self.cv.create_image(x1 - m, y1 - m, anchor="nw", image=img)
+        self.entry.configure(bg=bg)
+        self.cv.create_window(x1 + 14, (y1 + y2) // 2, anchor="w", window=self.entry,
+                              width=x2 - x1 - 28, height=line_height(F_INPUT) + 2)
+
+    def set(self, hover=None, focus=None):
+        old = (self.hover, self.focus)
+        if hover is not None:
+            self.hover = hover
+        if focus is not None:
+            self.focus = focus
+        if old == (self.hover, self.focus):
+            return
+        if self.item is None:
+            self.h, self.f = float(self.hover), float(self.focus)
+            return
+        h0, f0, h1, f1 = self.h, self.f, float(self.hover), float(self.focus)
+
+        def step(e):
+            self.h, self.f = h0 + (h1 - h0) * e, f0 + (f1 - f0) * e
+            self._show()
+        tween(self.cv, (id(self), "look"), .2, step)
+
+
+class GlassButton:
+    """The website's blue gradient button, painted on glass. It glows softly
+    under the mouse; while it can't be pressed (signing in) it fades and its
+    label breathes. Has Btn's set_text and set_enabled."""
+
+    STEPS = 4
+
+    def __init__(self, cv, text, command):
+        self.cv, self.text, self.command = cv, text, command
+        self.enabled, self.hover = True, False
+        self.b, self.o = 0.0, 1.0       # 0 to 1: its glow under the mouse; how pressable it looks
+        self.wave = 0.0                 # the label's breath, 0 to 1
+        self.breathing = False
+        self.scene = self.shape = self.item = self.label = self.shown = None
+        self.cache = {}
+
+    def attach(self, scene, box):
+        self.scene, self.cache, self.shown = scene, {}, None
+        self.shape = scene.add(Shape(box, 11, fill=opaque(linear(box, 135, BTN_STOPS)),
+                                     hi=((255, 255, 255), .22), own=True, solid=True,
+                                     shadow=(10, 28, -12, (37, 99, 235), .9)))
+        self.shape.owner = self
+        under = scene.at((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        self.faded = _mix(under, (255, 255, 255), .5)
+
+    def contains(self, x, y):
+        x1, y1, x2, y2 = self.shape.box if self.shape else (0, 0, 0, 0)
+        return x1 <= x < x2 and y1 <= y < y2
+
+    def _key(self):
+        n = self.STEPS
+        return round(self.b * n) / n, round(self.o * n) / n
+
+    def _look(self, key):
+        if key not in self.cache:
+            b, o = key
+            s = self.shape
+            s.bright, s.opacity = 1 + .1 * b, .5 + .5 * o
+            ((box, _, _),) = s.parts()
+            self.cache[key] = self.scene.picture(box, s.quick(self.scene, s.margin), solid=s)
+        return self.cache[key]
+
+    def warm_jobs(self):
+        n = self.STEPS
+        keys = [(i / n, 1.0) for i in range(1, n + 1)] + [(0.0, i / n) for i in range(n)]
+        return [lambda k=k: self._look(k) for k in keys]
+
+    def _ink(self):
+        k = self.o + (1 - self.o) * .45 * self.wave
+        return _hex(_mix(self.faded, (255, 255, 255), k))
+
+    def _show(self):
+        if self.item is None:
+            return
+        key = self._key()
+        if key != self.shown:
+            self.cv.itemconfigure(self.item, image=self._look(key))
+            self.shown = key
+        self.cv.itemconfigure(self.label, text=self.text, fill=self._ink())
+
+    def draw(self):
+        x1, y1, x2, y2 = self.shape.box
+        m = self.shape.margin
+        self.b, self.o = float(self.hover and self.enabled), float(self.enabled)
+        self.shown = self._key()
+        self.item = self.cv.create_image(x1 - m, y1 - m, anchor="nw", image=self._look(self.shown))
+        self.label = self.cv.create_text((x1 + x2) // 2, (y1 + y2) // 2, text=self.text,
+                                         font=F_BTN, fill=self._ink())
+
+    def _go(self):
+        """Ease towards the look of the button's state."""
+        b0, o0 = self.b, self.o
+        b1, o1 = float(self.hover and self.enabled), float(self.enabled)
+        if self.item is None:
+            self.b, self.o = b1, o1
+            return
+
+        def step(e):
+            self.b, self.o = b0 + (b1 - b0) * e, o0 + (o1 - o0) * e
+            self._show()
+        tween(self.cv, (id(self), "look"), .18 if o0 == o1 else .26, step)
+
+    def _breathe(self, n=0):
+        if self.enabled or self.item is None:
+            self.breathing, self.wave = False, 0.0
+            return
+        self.wave = (1 - math.cos(n * math.pi / 12)) / 2        # in and out every 1.2 s
+        try:
+            self.cv.itemconfigure(self.label, fill=self._ink())
+        except tk.TclError:
+            self.breathing = False
+            return
+        self.cv.after(50, self._breathe, n + 1)
+
+    def set_hover(self, on):
+        if on != self.hover:
+            self.hover = on
+            self._go()
+
+    def click(self):
+        if self.enabled and self.command:
+            self.command()
+
+    def set_text(self, t):
+        self.text = t
+        if self.label is not None:
+            try:
+                self.cv.itemconfigure(self.label, text=t)
+            except tk.TclError:
+                pass
+
+    def set_enabled(self, on):
+        if on == self.enabled:
+            return
+        self.enabled = on
+        self._go()
+        if not on and not self.breathing and ANIMATE:
+            self.breathing = True
+            self._breathe()
+
+
+class CanvasNote:
+    """Text on a canvas, changed as a Label's is: configure(text=...), and
+    fading in when it changes. With no text it shows a quiet hint instead.
+    Two lines at most."""
+
+    def __init__(self, cv, hint="", font=F_SM):
+        self.cv, self.hint, self.font = cv, hint, font
+        self.text, self.item, self.under = "", None, None
+
+    def place(self, x, y, width, under=None):
+        """Put it at (x, y) over colour `under` (where it fades in from)."""
+        self.under = under
+        self.item = self.cv.create_text(x, y, anchor="n", width=width, justify="center",
+                                        font=self.font)
+        self._show()
+        return self.item
+
+    def configure(self, text=None, **_kw):
+        if text is not None:
+            self.text = str(text)
+            self._show(fade=True)
+
+    config = configure
+
+    def _show(self, fade=False):
+        if self.item is None:
+            return
+        cv, t = self.cv, self.text or self.hint
+        colour = BAD if self.text else FAINT
+        try:
+            cv.itemconfigure(self.item, text=t, fill=colour)
+            room = 2 * line_height(self.font) + 2
+            while " " in t:
+                x1, y1, x2, y2 = cv.bbox(self.item)
+                if y2 - y1 <= room:
+                    break
+                t = t.rsplit(" ", 1)[0]
+                cv.itemconfigure(self.item, text=t + "…")
+        except tk.TclError:
+            return
+        if fade and self.under:
+            under, target, item = self.under, _rgb(colour), self.item
+            tween(cv, (id(self), "fade"), .3,
+                  lambda e: cv.itemconfigure(item, fill=_hex(_mix(under, target, e))))
+
+
+class VideoView(tk.Canvas):
+    """Where video shows. Until a picture arrives it is navy with a faint line
+    drawing of a room, as the website's camera tiles are, and a message in the
+    middle. Small dark chips can sit in its corners: state, name, time."""
+
+    # The drawing, on the website's 160 × 90 grid, stretched to fit.
+    ART_LINES = ((0, 0, 62, 31), (160, 0, 98, 31), (0, 90, 62, 49), (160, 90, 98, 49),
+                 (30, 90, 69, 49), (130, 90, 91, 49), (80, 90, 80, 49),
+                 (17, 78, 143, 78), (35, 66, 125, 66), (48, 58, 112, 58),
+                 (56, 53, 104, 53), (0, 30, 62, 40), (160, 30, 98, 40))
+
+    def __init__(self, parent, w=320, h=180, font=F_SM, chip_font=F_CHIP):
+        super().__init__(parent, width=w, height=h, bg=VIDEO, highlightthickness=0, bd=0)
+        self.w, self.h = w, h
+        self.chip_font = chip_font
+        self.chips = {}           # corner -> (text, colour, font)
+        self.showing = False      # video, rather than the drawing and a message
+        self.img = self.create_image(w // 2, h // 2, anchor="center", state="hidden")
+        self.msg = self.create_text(w // 2, h // 2, text="", fill=VIDEO_T, font=font,
+                                    justify="center", width=max(100, w - 32))
+        self._draw_art()
+        self.bind("<Configure>", self._resized)
+
+    def _draw_art(self):
+        self.delete("art")
+        sx, sy = self.w / 160, self.h / 90
+        for x1, y1, x2, y2 in self.ART_LINES:
+            self.create_line(x1 * sx, y1 * sy, x2 * sx, y2 * sy, fill=ART, tags="art")
+        self.create_rectangle(62 * sx, 31 * sy, 98 * sx, 49 * sy, outline=ART, tags="art")
+        self.tag_lower("art")
+        if self.showing:
+            self.itemconfigure("art", state="hidden")
+
+    def _resized(self, e):
+        if (e.width, e.height) == (self.w, self.h):
+            return
+        self.w, self.h = e.width, e.height
+        self.coords(self.img, self.w // 2, self.h // 2)
+        self.coords(self.msg, self.w // 2, self.h // 2)
+        self.itemconfigure(self.msg, width=max(100, self.w - 32))
+        self._draw_art()
+        for corner, args in list(self.chips.items()):
+            self._draw_chip(corner, *args)
+
+    def show_text(self, text):
+        self.showing = False
+        self.itemconfigure(self.img, state="hidden")
+        self.itemconfigure("art", state="normal")
+        self.itemconfigure(self.msg, text=text, state="normal")
+
+    def show_image(self, photo):
+        self.showing = True
+        self.itemconfigure(self.img, image=photo, state="normal")
+        self.itemconfigure("art", state="hidden")
+        self.itemconfigure(self.msg, state="hidden")
+
+    def chip(self, corner, text, fg="#ffffff", font=None):
+        """Show `text` in a small dark chip in a corner: "nw", "sw" or "se".
+        No text takes the chip away."""
+        font = font or self.chip_font
+        if text:
+            self.chips[corner] = (text, fg, font)
+        else:
+            self.chips.pop(corner, None)
+        self._draw_chip(corner, text, fg, font)
+
+    def _draw_chip(self, corner, text, fg, font):
+        tag = "chip_" + corner
+        self.delete(tag)
+        if not text:
+            return
+        m, px, py = 8, 7, 3                   # margin from the edge, padding inside
+        x = m + px if corner[1] == "w" else self.w - m - px
+        y = m + py if corner[0] == "n" else self.h - m - py
+        t = self.create_text(x, y, text=text, fill=fg, font=font, anchor=corner, tags=tag)
+        x1, y1, x2, y2 = self.bbox(t)
+        round_rect(self, x1 - px, y1 - py, x2 + px, y2 + py, 6,
+                   fill=CHIP, outline=LINE, tags=tag)
+        self.tag_raise(t)
 
 
 class PreviewTile(tk.Frame):
@@ -769,10 +1906,10 @@ class PreviewTile(tk.Frame):
     A website stream is always retried: asking again harms nothing.
     """
 
-    HEAD = 26   # height of the name strip above the picture
+    HEAD = 0   # the name and state are drawn on the picture, as on the website
 
     def __init__(self, parent, app, cam, w, h, fps, prefer_sub, on_open, subtitle=""):
-        super().__init__(parent, bg=PANEL, highlightthickness=1,
+        super().__init__(parent, bg=VIDEO, highlightthickness=1,
                          highlightbackground=LINE)
         self.app, self.w, self.h, self.fps = app, w, h, fps
         self.hls = cam.get("kind") == "hls"
@@ -789,36 +1926,17 @@ class PreviewTile(tk.Frame):
         # when its tile is destroyed can end up calling a new tile's callback.
         self.retry_job = None
         self.tick_job = None
+        self.name = cam["name"]
+        self.where = subtitle     # the site's name, shown only while it fits
 
-        head = tk.Frame(self, bg=PANEL, height=self.HEAD)
-        head.pack(fill="x")
-        head.pack_propagate(False)
-        self.badge = tk.Label(head, text="", bg=PANEL, fg=MUTED, font=F_LBL)
-        self.badge.pack(side="right", padx=8)
-        name = tk.Label(head, text=cam["name"], bg=PANEL, fg=CREAM,
-                        font=("Segoe UI Semibold", 9), anchor="w")
-        name.pack(side="left", padx=(8, 4))
-        self.name_lbl = name
-        parts = [self, head, name, self.badge]
-        # The site's name, shown only while it fits whole: see _fit_head.
-        self.where = None
-        if subtitle:
-            self.where = tk.Label(head, text=subtitle, bg=PANEL, fg=MUTED,
-                                  font=("Segoe UI", 8), anchor="w")
-            parts.append(self.where)
-            self._fit_head()
-
-        box = tk.Frame(self, bg=VIDEO, width=w, height=h)
-        box.pack()
-        box.pack_propagate(False)
-        self.view = tk.Label(box, bg=VIDEO, fg=VIDEO_T, font=F_SM, bd=0,
-                             padx=0, pady=0, justify="center",
-                             wraplength=max(120, w - 24))
-        self.view.place(relx=.5, rely=.5, anchor="center")
+        self.view = VideoView(self, w, h)
+        self.view.pack()
         self.img = tk.PhotoImage(width=w, height=h)
-
-        for wd in (*parts, box, self.view):
-            wd.bind("<Double-Button-1>", lambda _e: on_open(cam))
+        self.view.bind("<Double-Button-1>", lambda _e: on_open(cam))
+        self.view.bind("<Enter>", lambda _e: self.configure(highlightbackground=ACTIVE_L))
+        self.view.bind("<Leave>", lambda _e: self.configure(highlightbackground=LINE))
+        self._fit_head()
+        self.set_time(datetime.now().strftime("%H:%M:%S"))
         self._text("Waiting…")
 
     def start(self):
@@ -867,7 +1985,7 @@ class PreviewTile(tk.Frame):
             self._text(f"Could not start the preview:\n{e}")
             return
         self.s = s
-        self._badge("CONNECTING…", GOLD)
+        self._badge("CONNECTING…", ACCENT)
         if not self.shown:
             self._text("Connecting…")
         self.tick_job = self.after(PV_TICK_MS, lambda: self._tick(s))
@@ -885,8 +2003,8 @@ class PreviewTile(tk.Frame):
             s.frames += 1
             if s.frames == 1:
                 self.live = self.shown = self.url_ok = True
-                self.view.configure(image=self.img, text="")
-                self._badge("● LIVE", OK)
+                self.view.show_image(self.img)
+                self._badge("● LIVE", LIVE)
 
         now = time.monotonic()
         if (s.ended
@@ -928,37 +2046,38 @@ class PreviewTile(tk.Frame):
 
     def _text(self, text):
         self.shown = False
-        self.view.configure(image="", text=text)
+        self.view.show_text(text)
 
     def _badge(self, text, color):
-        self.badge.configure(text=text, fg=color)
-        self._fit_head()
+        self.view.chip("nw", text, color)
+
+    def set_time(self, text):
+        self.view.chip("se", text, "#c9d3e6", F_TIME)
 
     def _fit_head(self):
-        """Show the site's name beside the camera's only if all of it fits
-        next to the badge: a name cut to a letter or two reads as noise."""
-        if self.where is None:
-            return
-        room = (self.w - self.name_lbl.winfo_reqwidth() - 12
-                - self.badge.winfo_reqwidth() - 16)
-        packed = bool(self.where.winfo_manager())
-        if self.where.winfo_reqwidth() <= room:
-            if not packed:
-                self.where.pack(side="left")
-        elif packed:
-            self.where.pack_forget()
+        """Name the camera in the bottom-left chip, with its site's name while
+        all of it fits: a name cut to a letter or two reads as noise."""
+        room = max(40, self.w - 110)          # the clock keeps its corner
+        text = self.name
+        if self.where and text_width(f"{self.name}  ·  {self.where}", F_CHIP_B) <= room:
+            text = f"{self.name}  ·  {self.where}"
+        self.view.chip("sw", elide(text, F_CHIP_B, room), "#ffffff", F_CHIP_B)
 
 
 # ==================================================================== app
 class SetupApp(tk.Tk):
     def __init__(self):
         super().__init__()
+        self.alpha = 1.0
+        if ANIMATE:                       # fades in once the sign-in screen is painted
+            self._set_alpha(0.0)
         self.title(APP_TITLE)
-        # Taller when the screen allows, so the live preview and the activity
-        # log both have room. Never below 680: the form needs that height.
-        h = max(680, min(760, self.winfo_screenheight() - 90))
-        self.geometry(f"1020x{h}")
-        self.minsize(940, 620)
+        # Wide enough for the sidebar beside the form and its live preview,
+        # taller when the screen allows. Never below 680: the form needs it.
+        w = max(1120, min(1320, self.winfo_screenwidth() - 60))
+        h = max(680, min(800, self.winfo_screenheight() - 90))
+        self.geometry(f"{w}x{h}")
+        self.minsize(1060, 640)
         self.configure(bg=BG)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -1000,10 +2119,30 @@ class SetupApp(tk.Tk):
         self.pb_cams = []         # cameras offered on the Playback tab
         self.pb_labels = []       # their names, as shown in the list
         self.pb_paused_at = None  # where a paused playback will resume
+        self.site_sel = ALL_SITES # the site picked in the Sites list
+        self.sites = []           # [(site, camera count)] for the Sites list
+        self.sites_total = 0
+        self.content = None       # where the pages go, right of the sidebar
+        self.nav = None           # the menu: a canvas, so its highlight can glide
+        self.nav_y = 0.0          # where that highlight is right now
+        self.nav_hover = None
+        self.nav_anim = 0         # bumped to cancel a glide in progress
+        self.sites_cv = None      # the Sites list, also a canvas
+        self.site_hover = None
+        self.page_anim = 0
+        self.login_cv = None      # the sign-in screen: one canvas, painted as glass
+        self.login_job = None     # a repaint waiting for the window to stop resizing
+        self.login_size = None
+        self.login_pics = []
+        self.login_intro = False  # the next painting is the screen opening: words rise in
+        self.login_gen = 0        # bumped by each painting
 
         self._theme()
+        self._dark_title_bar()
         self.screen_login()
+        self.after(4000, self._reveal)    # shown by now, whatever happens
         self.after(100, self._drain)
+        self.after(1000, self._clock_tick)
 
     def stop_all_video(self):
         """Never leave a preview or playback ffmpeg behind."""
@@ -1021,17 +2160,125 @@ class SetupApp(tk.Tk):
             s.theme_use("clam")
         except tk.TclError:
             pass
-        s.configure("N.TCombobox", fieldbackground=PANEL_2, background=PANEL,
-                    foreground=TEXT, arrowcolor=GOLD, bordercolor=LINE,
-                    lightcolor=PANEL_2, darkcolor=PANEL_2, borderwidth=1)
-        s.map("N.TCombobox", fieldbackground=[("readonly", PANEL_2)],
-              foreground=[("readonly", TEXT)])
+        s.configure("N.TCombobox", fieldbackground=PANEL_2, background="#101a36",
+                    foreground=TEXT, arrowcolor=ACCENT, bordercolor=LINE,
+                    lightcolor=PANEL_2, darkcolor=PANEL_2, borderwidth=1,
+                    insertcolor=TEXT, selectbackground=PANEL_2, selectforeground=TEXT)
+        s.map("N.TCombobox",
+              fieldbackground=[("disabled", SIDEBAR), ("readonly", PANEL_2)],
+              foreground=[("disabled", FAINT), ("readonly", TEXT)],
+              background=[("pressed", ACTIVE), ("active", "#18264d")],
+              bordercolor=[("focus", ACCENT), ("active", LINE_2)],
+              lightcolor=[("focus", PANEL_2)], darkcolor=[("focus", PANEL_2)],
+              selectbackground=[("readonly", PANEL_2)],
+              selectforeground=[("readonly", TEXT)],
+              arrowcolor=[("disabled", FAINT)])
+        # The list a combobox drops down.
+        self.option_add("*TCombobox*Listbox.background", PANEL)
+        self.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.option_add("*TCombobox*Listbox.selectBackground", PRIMARY)
+        self.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        self.option_add("*TCombobox*Listbox.font", "{Segoe UI} 10")
+        self.option_add("*TCombobox*Listbox.relief", "flat")
+        s.configure("N.Vertical.TScrollbar", background="#1c2a52", troughcolor=PANEL_2,
+                    bordercolor=PANEL_2, arrowcolor=MUTED, lightcolor="#1c2a52",
+                    darkcolor="#1c2a52", gripcount=0, arrowsize=12)
+        s.map("N.Vertical.TScrollbar", background=[("active", "#26386b")])
+
+    def _dark_title_bar(self):
+        """A dark title bar to match, on Windows 10 and 11 where supported."""
+        try:
+            self.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
+            # Dark mode (its id differs between Windows 10 builds), then the
+            # caption colour on Windows 11: BG as 0x00BBGGRR.
+            for attr, value in ((20, 1), (19, 1), (35, 0x001D0D07)):
+                v = ctypes.c_int(value)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        except Exception:
+            pass
+
+    # ---------- soft changes of screen
+    def _set_alpha(self, a):
+        self.alpha = a
+        try:
+            self.attributes("-alpha", a)
+        except tk.TclError:
+            pass
+
+    def _fade(self, to, dur, done=None):
+        """Fade the whole window to opacity `to`."""
+        start = self.alpha
+        tween(self, "window", dur, lambda e: self._set_alpha(start + (to - start) * e), done)
+
+    def _reveal(self):
+        """Fade the window back in, unless it is on its way out."""
+        if self.alpha < 1 and "window" not in _TWEENS:
+            self._fade(1.0, .32)
+
+    def _switch(self, build):
+        """Change screens softly: fade out, build the next, fade back in.
+        The sign-in screen fades itself in once it is painted."""
+        def swap():
+            build()
+            if self.login_cv is None:
+                self.update_idletasks()
+                self._reveal()
+        self._fade(0.0, .16, swap)
+
+    def _clock_tick(self):
+        """The time in the corner of every camera tile, once a second."""
+        now = datetime.now()
+        for t in self.grid_tiles:
+            try:
+                t.set_time(f"{now:%H:%M:%S}")
+            except tk.TclError:
+                pass
+        self.after(1000 - now.microsecond // 1000, self._clock_tick)
+
+    def _brand(self, parent, sub=""):
+        """The brand mark and name, with a line beneath."""
+        bg = parent.cget("bg")
+        logo(parent, 40).pack(side="left")
+        words = tk.Frame(parent, bg=bg)
+        words.pack(side="left", padx=(12, 0))
+        tk.Label(words, text="Live Walla", bg=bg, fg=HEADING,
+                 font=("Segoe UI Semibold", 13)).pack(anchor="w")
+        if sub:
+            tk.Label(words, text=elide(sub, F_SM, 150), bg=bg, fg=MUTED,
+                     font=F_SM).pack(anchor="w")
+
+    def _credit(self, parent, wrap=200):
+        """The attribution: quiet, but on every screen."""
+        bg = parent.cget("bg")
+        made, _, who = CREDIT.rpartition(" by ")
+        row = tk.Frame(parent, bg=bg)
+        row.pack(anchor="w")
+        if made:
+            tk.Label(row, text=f"{made} by", bg=bg, fg=FAINT, font=F_CREDIT,
+                     padx=0).pack(side="left")
+            tk.Label(row, text=who, bg=bg, fg=ACCENT, font=F_CREDIT_B,
+                     padx=0).pack(side="left", padx=(3, 0))
+        else:
+            tk.Label(row, text=CREDIT, bg=bg, fg=FAINT, font=F_CREDIT,
+                     padx=0).pack(side="left")
+        for text in (COPYRIGHT, PRODUCT):
+            tk.Label(parent, text=text, bg=bg, fg=FAINT, font=F_CREDIT, padx=0,
+                     justify="left", anchor="w", wraplength=wrap).pack(anchor="w")
 
     def _clear(self):
         self.stop_all_video()
         self.pv_box = None
         self.grid_area = None
         self.pb_box = None
+        self.nav = None
+        self.sites_cv = None
+        self.login_cv = None
+        if self.login_job:
+            self.after_cancel(self.login_job)
+            self.login_job = None
+        self.login_pics = []
         for w in self.winfo_children():
             w.destroy()
 
@@ -1087,63 +2334,343 @@ class SetupApp(tk.Tk):
         self.logbox = None
         self.status_lbl = None
 
-        wrap = tk.Frame(self, bg=BG)
-        wrap.place(relx=.5, rely=.5, anchor="center")
-
-        tk.Label(wrap, text="NORIS", bg=BG, fg=CREAM,
-                 font=("Segoe UI Light", 30)).pack()
-        tk.Label(wrap, text="LIVE WALLA", bg=BG, fg=GOLD,
-                 font=("Segoe UI Semibold", 11)).pack(pady=(0, 3))
-        tk.Label(wrap, text=TAGLINE.upper(), bg=BG, fg=MUTED,
-                 font=("Segoe UI", 8)).pack(pady=(0, 16))
-        tk.Label(wrap, text="Sign in with your Live Walla account",
-                 bg=BG, fg=MUTED, font=F_SM).pack(pady=(0, 20))
-
-        # One column, fixed width, everything flush to the same edges.
-        box = card(wrap)
-        box.pack()
-        form = tk.Frame(box, bg=PANEL)
-        form.pack(padx=26, pady=24)
-        form.columnconfigure(0, minsize=280)
-
-        tk.Label(form, text="EMAIL", bg=PANEL, fg=GOLD, font=F_LBL).grid(
-            row=0, column=0, sticky="w", pady=(0, 4))
-        self.in_email = entry(form)
-        self.in_email.grid(row=1, column=0, sticky="ew", ipady=6)
-
-        tk.Label(form, text="PASSWORD", bg=PANEL, fg=GOLD, font=F_LBL).grid(
-            row=2, column=0, sticky="w", pady=(16, 4))
-        self.in_pass = entry(form, show="•")
-        self.in_pass.grid(row=3, column=0, sticky="ew", ipady=6)
+        # One canvas, painted as glass (see "glass" above). Its parts are laid
+        # out and painted once the window has a size, and again when it changes.
+        cv = tk.Canvas(self, bg=BG, highlightthickness=0, bd=0)
+        cv.pack(fill="both", expand=True)
+        self.login_cv = cv
+        self.login_size = None
+        self.login_intro = True
+        self.login_fields = (GlassField(cv), GlassField(cv, show="•"))
+        self.in_email, self.in_pass = (f.entry for f in self.login_fields)
         self.in_pass.bind("<Return>", lambda _e: self.do_login())
+        self.login_msg = CanvasNote(cv, "Use the email and password you sign in to the website with.")
+        self.btn_login = GlassButton(cv, "Sign in", self.do_login)
 
-        self.login_msg = tk.Label(form, text="", bg=PANEL, fg=BAD, font=F_SM,
-                                  wraplength=280, justify="left", anchor="w")
-        self.login_msg.grid(row=4, column=0, sticky="ew", pady=(12, 0))
-
-        self.btn_login = Btn(form, "Sign in", self.do_login, kind="primary")
-        self.btn_login.grid(row=5, column=0, sticky="ew", pady=(18, 0))
-
-        if not is_admin():
-            tk.Label(wrap,
-                     text="Tip · right-click the app and choose “Run as administrator”\n"
-                          "so it can install what's missing",
-                     bg=BG, fg=WARN, font=F_SM, justify="center").pack(pady=(18, 0))
-
-        # Footer: attribution left, product centre, copyright right.
-        foot = tk.Frame(self, bg=PANEL, height=34)
-        foot.pack(side="bottom", fill="x")
-        foot.pack_propagate(False)
-        tk.Frame(foot, bg=LINE, height=1).place(relx=0, rely=0, relwidth=1)
-
-        tk.Label(foot, text=CREDIT, bg=PANEL, fg=GOLD,
-                 font=("Segoe UI Semibold", 8)).place(x=18, rely=.5, anchor="w")
-        tk.Label(foot, text=PRODUCT, bg=PANEL, fg=CREAM,
-                 font=("Segoe UI Semibold", 8)).place(relx=.5, rely=.5, anchor="center")
-        tk.Label(foot, text=COPYRIGHT, bg=PANEL, fg=MUTED,
-                 font=("Segoe UI", 8)).place(relx=1, x=-18, rely=.5, anchor="e")
-
+        cv.bind("<Configure>", self._login_resized)
+        cv.bind("<Motion>", self._login_pointer)
+        cv.bind("<Leave>", self._login_pointer)
+        cv.bind("<Button-1>", self._login_click)
+        for e in (self.in_email, self.in_pass):
+            e.bind("<Enter>", self._login_pointer, add="+")
+            e.bind("<Leave>", self._login_pointer, add="+")
         self.in_email.focus_set()
+        self._login_pulse(cv)
+
+    def _login_resized(self, e):
+        """Paint again for the new size, once the window stops changing."""
+        if (e.width, e.height) == self.login_size:
+            return
+        if self.login_job:
+            self.after_cancel(self.login_job)
+        self.login_job = self.after(20 if self.login_size is None else 150, self._login_draw)
+
+    def _login_pointer(self, _e=None):
+        """Light up the text box or button the mouse is over."""
+        cv = self.login_cv
+        if cv is None:
+            return
+        try:
+            x = cv.winfo_pointerx() - cv.winfo_rootx()
+            y = cv.winfo_pointery() - cv.winfo_rooty()
+        except tk.TclError:
+            return
+        for f in self.login_fields:
+            f.set(hover=f.contains(x, y))
+        b = self.btn_login
+        b.set_hover(b.contains(x, y))
+        cursor = ("hand2" if b.hover and b.enabled else
+                  "xterm" if any(f.hover for f in self.login_fields) else "")
+        if cv.cget("cursor") != cursor:
+            cv.configure(cursor=cursor)
+
+    def _login_click(self, e):
+        for f in self.login_fields:
+            if f.contains(e.x, e.y):
+                f.entry.focus_set()
+                f.entry.icursor("end")
+                return
+        if self.btn_login.contains(e.x, e.y):
+            self.btn_login.click()
+
+    def _login_pulse(self, cv, step=0):
+        """The red dots on the small camera pictures pulse, as on the website."""
+        if self.login_cv is not cv:
+            return
+        t = (1 + math.cos(step * math.pi / 10)) / 2          # 1, down to 0, back: 1.8 s
+        try:
+            cv.itemconfigure("pulse", fill=_hex(_mix((12, 16, 34), _rgb(LIVE), .3 + .7 * t)))
+        except tk.TclError:
+            return
+        self.after(90, self._login_pulse, cv, step + 1)
+
+    @staticmethod
+    def _login_tile_art(lines, box, chips):
+        """The faint drawing of a room on an empty camera picture, kept clear
+        of the picture's rounded corners and of the chips on it."""
+        x1, y1, x2, y2 = box
+        sx, sy = (x2 - x1) / 160, (y2 - y1) / 90
+        colour = _hex(_mix(_stops(TILE_STOPS, .35), (165, 184, 230), .12))
+        segs = VideoView.ART_LINES + ((62, 31, 98, 31), (98, 31, 98, 49),
+                                      (98, 49, 62, 49), (62, 49, 62, 31))
+        for ax, ay, bx, by in segs:
+            if ax in (0, 160) and ay in (0, 90):     # from a corner
+                ax, ay = ax + (bx - ax) * .15, ay + (by - ay) * .15
+            seg = (min(max(x1 + ax * sx, x1 + 1), x2 - 2), min(max(y1 + ay * sy, y1 + 1), y2 - 2),
+                   min(max(x1 + bx * sx, x1 + 1), x2 - 2), min(max(y1 + by * sy, y1 + 1), y2 - 2))
+            for part in _clip_out(seg, chips):
+                lines.append(part + (colour,))
+
+    def _login_draw(self):
+        """Lay out and paint the sign-in screen for the window's size."""
+        self.login_job = None
+        cv = self.login_cv
+        if cv is None:
+            return
+        W, H = cv.winfo_width(), cv.winfo_height()
+        if W < 200 or H < 200:
+            return
+        self.login_size = (W, H)
+        self.login_gen += 1
+        stop_tween("login-intro")
+        cv.delete("all")
+        keep = self.login_pics = []
+        S = GLASS_STEP
+
+        def snap(v):                  # glass panes lie on the broad painting's grid
+            return int(v) // S * S
+
+        def snap_up(v):
+            return -(-int(v) // S) * S
+
+        # The website's background: blue light from the top left, teal from
+        # the bottom right, a little sky blue in the middle.
+        sc = Scene(W, H, BG, orbs=(
+            (-.04 * W, -.10 * H, 900, 640, .62, (37, 99, 235), .30),
+            (1.04 * W, 1.08 * H, 900, 640, .62, (20, 184, 166), .17),
+            (.60 * W, .40 * H, 700, 500, .70, (56, 189, 248), .07)))
+        texts, lines = [], []
+
+        def text(x, y, at=None, rise=True, **kw):
+            """Words, drawn last, over the glass. at: when, in seconds, they
+            rise into place (or only fade in, with rise=False) as the screen opens."""
+            texts.append((x, y, at, rise, kw))
+
+        # ---------- left: a pane of glass saying what Live Walla does ----------
+        pad = 20
+        side = (pad, pad, snap(pad + (W - 3 * pad) * 1.05 / 2.05), snap(H - pad))
+        sx1, sy1, sx2, sy2 = side
+        sc.add(Shape(side, 24, fill=vglass(side, GLASS_TOP, GLASS_BOTTOM), frost=True,
+                     line=GLASS_LINE, hi=GLASS_HI, shadow=GLASS_SHADOW))
+        ix = sx1 + 32
+        iw = sx2 - 32 - ix
+
+        top = sy1 + 26
+        sc.add(brand_mark((ix, top, ix + 42, top + 42)))
+        text(ix + 56, top + 2, 0, text="Live Walla", font=("Segoe UI Semibold", 13), fill=HEADING)
+        text(ix + 56, top + 24, .03, text="Secure Video Surveillance", font=F_SM, fill=MUTED)
+
+        step = line_height(F_CREDIT) + 1
+        foot = sy2 - 22 - 3 * step            # the credit, at the bottom
+        made, _, who = CREDIT.rpartition(" by ")
+        if made:
+            text(ix, foot, .5, text=f"{made} by", font=F_CREDIT, fill=FAINT)
+            text(ix + text_width(f"{made} by ", F_CREDIT), foot, .5, text=who,
+                 font=F_CREDIT_B, fill=ACCENT)
+        else:
+            text(ix, foot, .5, text=CREDIT, font=F_CREDIT, fill=FAINT)
+        text(ix, foot + step, .52, text=COPYRIGHT, font=F_CREDIT, fill=FAINT)
+        text(ix, foot + 2 * step, .54, text=PRODUCT, font=F_CREDIT, fill=FAINT)
+
+        # In the middle: headline, a small wall of cameras, what it does.
+        # A short window drops the list, then the cameras.
+        lead = ("Set up a camera site in one go, then watch it live or play back "
+                "recorded footage — here, or from any browser.")
+        lead_w = min(iw, 520)
+        probe = cv.create_text(0, 0, text=lead, font=F_LEAD, width=lead_w, anchor="nw")
+        lead_h = cv.bbox(probe)[3] - cv.bbox(probe)[1]
+        cv.delete(probe)
+        h1_step = int(line_height(F_HERO) * .86)
+        tw = (min(iw, 560) - 48) // 4 // S * S                 # each small camera picture
+        th = (tw * 10 // 16 + S // 2) // S * S
+        checks = ("Every camera on your account, live, site by site",
+                  "Playback from this PC or straight from the recorder",
+                  "Installs ffmpeg and IIS for you")
+        height = {"head": 28 + 16 + 2 * h1_step + 14 + lead_h,
+                  "wall": S + 22 + th + 24, "checks": 22 + 3 * 30 - 10}
+        room = foot - 20 - (top + 62)
+        show = ["head", "wall", "checks"]
+        for drop in ("checks", "wall"):
+            if sum(height[p] for p in show) <= room:
+                break
+            show.remove(drop)
+        y = snap(top + 62 + max(0, (room - sum(height[p] for p in show)) // 2))
+
+        ew = snap_up(12 + 15 + 7 + text_width(TAGLINE, F_PILL) + 13)
+        sc.add(Shape((ix, y, ix + ew, y + 28), 14, fill=(SKY, .12), line=(SKY, .32),
+                     ink=(_rgb(INK), video_ink(ix + 19.5, y + 14, 15)),
+                     ink_box=(ix + 11, y + 5, ix + 28, y + 23)))
+        text(ix + 34, y + 14, .06, False, text=TAGLINE, font=F_PILL, fill=INK, anchor="w")
+        y += 28 + 16
+
+        # The website's headline fades from white to sky blue to violet.
+        h1 = ("All your cameras,", "one screen.")
+        span = max(text_width(s, F_HERO) for s in h1)
+        grad = linear((ix, y, ix + span, y + 2 * h1_step), 100,
+                      ((0, (232, 238, 249)), (.35, (232, 238, 249)),
+                       (.75, (125, 211, 252)), (1, (165, 180, 252))))
+        for n, words in enumerate(h1):
+            ly = y + n * h1_step
+            for i, ch in enumerate(words):
+                if ch != " ":
+                    x = ix + text_width(words[:i], F_HERO)
+                    mid = x + text_width(ch, F_HERO) / 2
+                    text(x, ly, .1 + .06 * n, text=ch, font=F_HERO, fill=_hex(grad(mid, ly + h1_step / 2)))
+        y += 2 * h1_step + 14
+        text(ix, y, .22, text=lead, font=F_LEAD, fill=MUTED, width=lead_w)
+        y += lead_h
+
+        if "wall" in show:
+            y = snap_up(y + 22)
+            wall = (ix, y, ix + 4 * tw + 3 * 8 + 24, y + th + 24)
+            sc.add(Shape(wall, 18, fill=GLASS, frost=True, line=GLASS_LINE, hi=GLASS_HI,
+                         shadow=GLASS_SHADOW))
+            chip = ((6, 10, 24), .62)
+            for i, name in enumerate(("Main Gate", "Reception", "Yard", "Store Room")):
+                tx, ty = ix + 12 + i * (tw + 8), y + 12
+                tile = (tx, ty, tx + tw, ty + th)
+                sc.add(Shape(tile, 10, fill=tile_fill(tile), line=GLASS_LINE, solid=True))
+                lw = snap_up(6 + 5 + 4 + text_width("LIVE", F_MINI_B) + 6)
+                nm = elide(name, F_MINI, tw - 20)
+                nw = snap_up(text_width(nm, F_MINI) + 12)
+                chips = ((tx + 4, ty + 4, tx + 4 + lw, ty + 20),
+                         (tx + 4, ty + th - 20, tx + 4 + nw, ty + th - 4))
+                self._login_tile_art(lines, tile, chips)
+                sc.add(Shape(chips[0], 5, fill=chip, tag="chip"))
+                text(tx + 10, ty + 12, text="●", font=("Segoe UI", 5), fill=LIVE,
+                     anchor="w", tags="pulse")
+                text(tx + 19, ty + 12, .3, False, text="LIVE", font=F_MINI_B, fill="#ffffff", anchor="w")
+                sc.add(Shape(chips[1], 5, fill=chip, tag="chip"))
+                text(tx + 10, ty + th - 12, .3, False, text=nm, font=F_MINI, fill="#ffffff", anchor="w")
+            y = wall[3]
+
+        if "checks" in show:
+            y += 22
+            for k, item in enumerate(checks):
+                sc.add(Shape((ix, y, ix + 20, y + 20), 10, own=True,
+                             ink=(_rgb(OK), check_ink(ix + 10, y + 10, 20))))
+                text(ix + 30, y + 10, .36 + .05 * k, text=item, font=F_BODY, fill=TEXT_2, anchor="w")
+                y += 30
+
+        # ---------- right: the sign-in card ----------
+        stx1, stx2 = sx2 + pad, W - pad
+        stw = stx2 - stx1
+        badge = "Secure access"
+        bw = snap_up(12 + 16 + 7 + text_width(badge, F_PILL) + 14)
+        bx, by = snap(stx2 - bw), sy1 + 4
+        sc.add(Shape((bx, by, bx + bw, by + 32), 16, fill=FIELD, line=GLASS_LINE,
+                     ink=(_rgb(INK), check_ink(bx + 20, by + 16, 16)),
+                     ink_box=(bx + 11, by + 7, bx + 29, by + 25)))
+        text(bx + 35, by + 16, .06, False, text=badge, font=F_PILL, fill=INK, anchor="w")
+
+        lab = ("Segoe UI Semibold", 9)
+        lh2, lhb, lhl, lhs = (line_height(f) for f in (F_CARD_H, F_BODY, lab, F_SM))
+        cw = snap(min(440, stw - 40))
+        ch = snap_up(26 + lh2 + lhb + 18 + 2 * (lhl + 6 + 46 + 16) + 4 + 46 + 12 + lhs + 24)
+        tip = not is_admin()
+        tip_h = 14 + 2 * lhs if tip else 0
+        cx1 = snap(stx1 + (stw - cw) / 2)
+        cy1 = snap(max(sy1 + 48, sy1 + (sy2 - sy1 - ch - tip_h) * .46))
+        card = (cx1, cy1, cx1 + cw, cy1 + ch)
+        sc.add(Shape(card, 20, fill=GLASS, frost=True, line=GLASS_LINE, hi=GLASS_HI,
+                     shadow=GLASS_SHADOW))
+        fx1, fx2 = cx1 + 28, cx1 + cw - 28
+        y = cy1 + 26
+        text(fx1, y, .1, text="Welcome back", font=F_CARD_H, fill="#e8eef9")
+        y += lh2
+        text(fx1, y, .15, text="Sign in with your Live Walla account.", font=F_BODY, fill=MUTED)
+        y += lhb + 18
+        for label, field in zip(("Email", "Password"), self.login_fields):
+            text(fx1, y, .2 + .07 * (label == "Password"), False,   # just above its box: fade only
+                 text=label, font=lab, fill=TEXT)
+            y += lhl + 6
+            field.attach(sc, (fx1, y, fx2, y + 46))
+            y += 46 + 16
+        y += 4
+        self.btn_login.attach(sc, (fx1, y, fx2, y + 46))
+        note_y = y + 46 + 12
+        if tip:
+            text((card[0] + card[2]) // 2, card[3] + 14, .4, anchor="n", justify="center",
+                 fill=WARN, font=F_SM,
+                 text="Tip · right-click the app and choose “Run as administrator”\n"
+                      "so it can install what's missing")
+
+        # ---------- paint ----------
+        sc.paint_on(cv, keep)
+        intro = []                    # (item, x, y, when, rise, target colour)
+        for x, y, at, rise, kw in texts:
+            kw.setdefault("anchor", "nw")
+            item = cv.create_text(x, y, **kw)
+            if at is not None:
+                intro.append((item, x, y, at, rise, _rgb(kw["fill"])))
+        for x1, y1, x2, y2, colour in lines:
+            item = cv.create_line(x1, y1, x2, y2, fill=colour, tags="art")
+            intro.append((item, x1, y1, .3, False, _rgb(colour)))
+        if lines:
+            cv.tag_lower("art", "chip")       # under the labels on the pictures
+        nx, ny = (fx1 + fx2) // 2, note_y
+        item = self.login_msg.place(nx, ny, fx2 - fx1, under=sc.block(nx, ny + 6))
+        intro.append((item, nx, ny, .34, False, _rgb(cv.itemcget(item, "fill"))))
+        self._login_pointer()
+        if self.login_intro:
+            self.login_intro = False
+            self._login_opening(cv, sc, intro)
+        self._reveal()
+        self.after(1500, self._login_warm, self.login_gen)
+
+    def _login_opening(self, cv, sc, items):
+        """As the sign-in screen opens, its words rise softly into place,
+        fading in from the glass, a few at a time, as the website's do."""
+        rise_px, dur = 12, .45
+        W, H = sc.w, sc.h
+        start = []
+        for item, x, y, at, rise, target in items:
+            bx1, by1, bx2, by2 = cv.bbox(item)
+            under = sc.block(min(max((bx1 + bx2) // 2, 0), W - 1),
+                             min(max((by1 + by2) // 2, 0), H - 1))
+            cv.itemconfigure(item, fill=_hex(under))
+            if rise:
+                cv.move(item, 0, rise_px)
+            start.append([item, at, rise, under, target, 0.0])
+        total = max(at for _, at, *_ in start) + dur
+
+        def step(t):
+            now = t * total
+            for st in start:
+                item, at, rise, under, target, was = st
+                if was >= 1 or now <= at:
+                    continue
+                p = ease(min(1.0, (now - at) / dur))
+                cv.itemconfigure(item, fill=_hex(_mix(under, target, p)))
+                if rise:
+                    cv.move(item, 0, -rise_px * (p - was))
+                st[5] = p
+        tween(cv, "login-intro", total, step, eased=False)
+
+    def _login_warm(self, gen, jobs=None):
+        """Once the screen is still, work out the text boxes' and the button's
+        in-between pictures, a few hundredths of a second at a time, so even
+        their first glow is smooth."""
+        if gen != self.login_gen or self.login_cv is None:
+            return
+        if jobs is None:
+            jobs = [j for w in (*self.login_fields, self.btn_login) for j in w.warm_jobs()]
+        if jobs:
+            try:
+                jobs.pop(0)()
+            except tk.TclError:
+                return
+            self.after(25, self._login_warm, gen, jobs)
 
     def do_login(self):
         email = self.in_email.get().strip().lower()
@@ -1165,7 +2692,7 @@ class SetupApp(tk.Tk):
                 self.user = data.get("user") or {}
                 st2, r2 = self._api("GET", "/dvrs")
                 self.dvrs = (r2.get("data") or []) if st2 == 200 else []
-                self.after(0, self.screen_main)
+                self.after(0, lambda: self._switch(self.screen_main))
             else:
                 msg = resp.get("message") or "Sign in failed"
                 self.after(0, lambda: (
@@ -1180,61 +2707,42 @@ class SetupApp(tk.Tk):
     def screen_main(self):
         self._clear()
         self.codec = None
-
-        # ---------- top bar ----------
-        top = tk.Frame(self, bg=PANEL, height=52)
-        top.pack(fill="x")
-        top.pack_propagate(False)
-        tk.Label(top, text="NORIS", bg=PANEL, fg=CREAM,
-                 font=("Segoe UI Light", 15)).pack(side="left", padx=(20, 4))
-        tk.Label(top, text="LIVE WALLA", bg=PANEL, fg=GOLD,
-                 font=("Segoe UI Semibold", 9)).pack(side="left", pady=(4, 0))
-
         self.tab = "add"
         self.grid_focus = None
         self.grid_failed = {}
-        self.tab_btns = {}
-        tabs = tk.Frame(top, bg=PANEL)
-        tabs.pack(side="left", fill="y", padx=(36, 0))
-        self._tab_button(tabs, "add", "Add camera")
-        self._tab_button(tabs, "preview", "Live view")
-        self._tab_button(tabs, "playback", "Playback")
+        self.site_sel = ALL_SITES
 
-        Btn(top, "Sign out", self.sign_out,
-            kind="ghost").pack(side="right", padx=(0, 16), pady=8)
-        Btn(top, "Open website", lambda: webbrowser.open(SITE_URL),
-            kind="quiet").pack(side="right", padx=(0, 8), pady=8)
-        tk.Label(top, text=f"{self.user.get('name','')} · {self.user.get('company','')}",
-                 bg=PANEL, fg=MUTED, font=F_SM).pack(side="right", padx=14)
+        # ---------- left: brand, menu, sites, who is signed in ----------
+        side = tk.Frame(self, bg=SIDEBAR, width=236, highlightthickness=1,
+                        highlightbackground=LINE)
+        side.pack(side="left", fill="y", padx=(14, 0), pady=14)
+        side.pack_propagate(False)
+        self._build_sidebar(side)
 
-        # ---------- attribution, at the very bottom ----------
-        credit = tk.Frame(self, bg=BG, height=26)
-        credit.pack(side="bottom", fill="x")
-        credit.pack_propagate(False)
-        tk.Label(credit, text=CREDIT, bg=BG, fg=GOLD,
-                 font=("Segoe UI Semibold", 8)).place(x=18, rely=.5, anchor="w")
-        tk.Label(credit, text=PRODUCT, bg=BG, fg=MUTED,
-                 font=("Segoe UI Semibold", 8)).place(relx=.5, rely=.5, anchor="center")
-        tk.Label(credit, text=COPYRIGHT, bg=BG, fg=MUTED,
-                 font=("Segoe UI", 8)).place(relx=1, x=-18, rely=.5, anchor="e")
+        # ---------- right: the page, with the status bar beneath ----------
+        main = tk.Frame(self, bg=BG)
+        main.pack(side="left", fill="both", expand=True, padx=14, pady=14)
 
-        # ---------- status strip ----------
-        bar = tk.Frame(self, bg=PANEL_2, height=30)
-        bar.pack(side="bottom", fill="x")
+        bar = tk.Frame(main, bg=SIDEBAR, height=32, highlightthickness=1,
+                       highlightbackground=LINE)
+        bar.pack(side="bottom", fill="x", pady=(12, 0))
         bar.pack_propagate(False)
-        self.status_lbl = tk.Label(bar, text="Ready", bg=PANEL_2, fg=MUTED,
+        self.status_lbl = tk.Label(bar, text="Ready", bg=SIDEBAR, fg=MUTED,
                                    font=F_SM, anchor="w")
-        self.status_lbl.pack(side="left", padx=16)
-        self.env_lbl = tk.Label(bar, text="", bg=PANEL_2, fg=MUTED,
+        self.status_lbl.pack(side="left", padx=14)
+        self.env_lbl = tk.Label(bar, text="", bg=SIDEBAR, fg=MUTED,
                                 font=F_SM, anchor="e")
-        self.env_lbl.pack(side="right", padx=16)
+        self.env_lbl.pack(side="right", padx=14)
 
+        self.content = tk.Frame(main, bg=BG)
+        self.content.pack(fill="both", expand=True)
 
-
-        # ---------- body: the "Add camera" tab ----------
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True, padx=18, pady=16)
-        self.page_add = body
+        # ---------- the "Add camera" page ----------
+        page = tk.Frame(self.content, bg=BG)
+        self.page_add = page
+        self._page_head(page, "Add a camera", "Everything else is handled for you.")
+        body = tk.Frame(page, bg=BG)
+        body.pack(fill="both", expand=True)
         # The form keeps its natural width; spare room goes to the preview side.
         body.columnconfigure(0, weight=0, minsize=430)
         body.columnconfigure(1, weight=1, minsize=330)
@@ -1243,12 +2751,13 @@ class SetupApp(tk.Tk):
         self._build_form(body)
         self._build_activity(body)
 
-        # ---------- "Live view" and "Playback" tabs, shown when picked ----------
+        # ---------- "Live view" and "Playback" pages, shown when picked ----------
         self.page_prev = self._build_preview_page()
         self.page_pb = self._build_playback_page()
-        self._style_tabs()
+        page.place(x=0, y=0, relwidth=1, relheight=1)
 
         self._toggle_site()
+        self._load_sites()
         threading.Thread(target=self._check_env, daemon=True).start()
         # A viewer can only watch, so open straight on Live view.
         if self._is_viewer():
@@ -1280,16 +2789,11 @@ class SetupApp(tk.Tk):
         self.last_dvr_id = None
         self.last_channel = 0
         self.codec = None
-        self.screen_login()
+        self._switch(self.screen_login)
 
     def _build_form(self, parent):
         left = tk.Frame(parent, bg=BG)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
-
-        tk.Label(left, text="Add a camera", bg=BG, fg=CREAM,
-                 font=F_H1).pack(anchor="w")
-        tk.Label(left, text="Everything else is handled for you.",
-                 bg=BG, fg=MUTED, font=F_SM).pack(anchor="w", pady=(0, 12))
 
         c = card(left)
         c.pack(fill="both", expand=True)
@@ -1299,7 +2803,7 @@ class SetupApp(tk.Tk):
         inner.columnconfigure(3, weight=1)
 
         def lbl(text, r, col=0):
-            tk.Label(inner, text=text, bg=PANEL, fg=GOLD, font=F_LBL).grid(
+            tk.Label(inner, text=text, bg=PANEL, fg=LABEL, font=F_LBL).grid(
                 row=r, column=col, sticky="w", pady=(8, 2), padx=(0, 8))
 
         def put(w, r, col=1, span=1):
@@ -1410,7 +2914,7 @@ class SetupApp(tk.Tk):
 
         head = tk.Frame(right, bg=BG)
         head.grid(row=2, column=0, sticky="ew")
-        tk.Label(head, text="Activity", bg=BG, fg=CREAM, font=F_H2).pack(side="left")
+        tk.Label(head, text="Activity", bg=BG, fg=HEADING, font=F_H2).pack(side="left")
         Btn(head, "Clear", self._clear_log, kind="quiet").pack(side="right")
 
         logwrap = card(right)
@@ -1419,10 +2923,11 @@ class SetupApp(tk.Tk):
         # which squeezed the form and clipped its buttons.
         self.logbox = tk.Text(logwrap, bg=PANEL_2, fg=TEXT, relief="flat",
                               font=F_MONO, state="disabled", wrap="word",
-                              padx=12, pady=10, highlightthickness=0, width=1)
-        sb = tk.Scrollbar(logwrap, command=self.logbox.yview, relief="flat",
-                          bg=PANEL, troughcolor=PANEL_2, borderwidth=0,
-                          activebackground=LINE)
+                              padx=12, pady=10, highlightthickness=0, width=1,
+                              height=5, selectbackground=PRIMARY,
+                              selectforeground="#ffffff")
+        sb = ttk.Scrollbar(logwrap, command=self.logbox.yview,
+                           style="N.Vertical.TScrollbar")
         self.logbox.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.logbox.pack(side="left", fill="both", expand=True)
@@ -1430,7 +2935,7 @@ class SetupApp(tk.Tk):
                          ("bad", BAD), ("dim", MUTED)):
             self.logbox.tag_configure(tag, foreground=col)
 
-        tk.Label(right, text="Added in this session", bg=BG, fg=CREAM,
+        tk.Label(right, text="Added in this session", bg=BG, fg=HEADING,
                  font=F_H2).grid(row=4, column=0, sticky="w")
 
         listwrap = card(right)
@@ -1447,7 +2952,7 @@ class SetupApp(tk.Tk):
     def _build_preview(self, right):
         head = tk.Frame(right, bg=BG)
         head.grid(row=0, column=0, sticky="ew")
-        tk.Label(head, text="Live preview", bg=BG, fg=CREAM, font=F_H2).pack(side="left")
+        tk.Label(head, text="Live preview", bg=BG, fg=HEADING, font=F_H2).pack(side="left")
         self.pv_badge = tk.Label(head, text="", bg=BG, fg=MUTED, font=F_LBL)
         self.pv_badge.pack(side="right")
 
@@ -1458,10 +2963,8 @@ class SetupApp(tk.Tk):
         self.pv_box.pack(fill="x")
         self.pv_box.pack_propagate(False)
         right.bind("<Configure>", self._pv_fit, add="+")
-        self.pv_view = tk.Label(self.pv_box, bg=VIDEO, fg=VIDEO_T, font=F_SM,
-                                justify="center", wraplength=300, bd=0,
-                                padx=0, pady=0)
-        self.pv_view.place(relx=.5, rely=.5, anchor="center")
+        self.pv_view = VideoView(self.pv_box)
+        self.pv_view.place(x=0, y=0, relwidth=1, relheight=1)
         self._pv_show_text("Press “Test camera” to see the live picture here.")
 
     def _clear_log(self):
@@ -1481,32 +2984,239 @@ class SetupApp(tk.Tk):
                 self.addedbox.insert("end", f"   {c['url']}\n", "url")
         self.addedbox.configure(state="disabled")
 
-    # ============================================== tabs + Live view tab
-    def _tab_button(self, parent, key, text):
-        f = tk.Frame(parent, bg=PANEL)
-        f.pack(side="left", fill="y", padx=(0, 4))
-        bar = tk.Frame(f, bg=PANEL, height=3)       # gold underline when active
-        bar.pack(side="bottom", fill="x")
-        lbl = tk.Label(f, text=text, bg=PANEL, font=("Segoe UI Semibold", 10),
-                       cursor="hand2", padx=14)
-        lbl.pack(side="top", fill="both", expand=True)
-        for w in (f, lbl):
-            w.bind("<Button-1>", lambda _e: self.show_tab(key))
-        lbl.bind("<Enter>", lambda _e: self.tab != key and lbl.configure(fg=TEXT))
-        lbl.bind("<Leave>", lambda _e: self._style_tabs())
-        self.tab_btns[key] = (lbl, bar)
+    # ======================================= sidebar, pages + Live view tab
+    NAV = (("add", "Add camera"), ("preview", "Live view"), ("playback", "Playback"))
+    NAV_H = 44                        # one item of the menu
+    SITE_H, SITE_GAP = 40, 8          # one site in the Sites list, and the gap below
 
-    def _style_tabs(self):
-        for key, (lbl, bar) in self.tab_btns.items():
+    def _build_sidebar(self, side):
+        top = tk.Frame(side, bg=SIDEBAR)
+        top.pack(fill="x", padx=16, pady=(20, 0))
+        self._brand(top, self.user.get("company") or "")
+
+        # The menu is drawn on a canvas so its highlight can glide between items.
+        nav = tk.Canvas(side, height=self.NAV_H * len(self.NAV), bg=SIDEBAR,
+                        highlightthickness=0, bd=0, cursor="hand2")
+        nav.pack(fill="x", padx=12, pady=(22, 0))
+        self.nav = nav
+        self.nav_y = self._nav_index(self.tab) * self.NAV_H
+        self.nav_hover = None
+        nav.bind("<Configure>", lambda _e: self._nav_draw())
+        nav.bind("<Motion>", lambda e: self._nav_hover(e.y // self.NAV_H))
+        nav.bind("<Leave>", lambda _e: self._nav_hover(None))
+        nav.bind("<Button-1>", lambda e: self._nav_click(e.y // self.NAV_H))
+
+        # Packed before the Sites list, so the list gets whatever height is left.
+        foot = tk.Frame(side, bg=SIDEBAR)
+        foot.pack(side="bottom", fill="x", padx=16, pady=(0, 16))
+        tk.Frame(foot, bg=LINE, height=1).pack(fill="x", pady=(0, 12))
+        who = tk.Frame(foot, bg=SIDEBAR)
+        who.pack(fill="x")
+        avatar(who, self.user.get("name")).pack(side="left")
+        names = tk.Frame(who, bg=SIDEBAR)
+        names.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        tk.Label(names, text=elide(self.user.get("name") or "", F_NAME, 150), bg=SIDEBAR,
+                 fg=HEADING, font=F_NAME, anchor="w").pack(fill="x")
+        tk.Label(names, text=(self.user.get("role") or "").capitalize(), bg=SIDEBAR,
+                 fg=MUTED, font=F_SM, anchor="w").pack(fill="x")
+        acts = tk.Frame(foot, bg=SIDEBAR)
+        acts.pack(fill="x", pady=12)
+        Btn(acts, "Open website", lambda: webbrowser.open(SITE_URL),
+            kind="ghost", small=True).pack(side="left")
+        Btn(acts, "Sign out", self.sign_out, kind="ghost", small=True).pack(side="right")
+        self._credit(foot)
+
+        sites = tk.Frame(side, bg=SIDEBAR)
+        sites.pack(fill="both", expand=True, padx=12, pady=(22, 12))
+        tk.Label(sites, text="SITES", bg=SIDEBAR, fg=FAINT,
+                 font=("Segoe UI Semibold", 8)).pack(anchor="w", padx=6, pady=(0, 8))
+        cv = tk.Canvas(sites, bg=SIDEBAR, highlightthickness=0, bd=0, cursor="hand2",
+                       yscrollincrement=12)
+        cv.pack(fill="both", expand=True)
+        self.sites_cv = cv
+        self.site_hover = None
+        cv.bind("<Configure>", lambda _e: self._draw_sites())
+        cv.bind("<Motion>", lambda e: self._site_hover(self._site_at(e.y)))
+        cv.bind("<Leave>", lambda _e: self._site_hover(None))
+        cv.bind("<Button-1>", lambda e: self._site_click(self._site_at(e.y)))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+
+    # ---------- the menu
+    def _nav_index(self, key):
+        return [k for k, _ in self.NAV].index(key)
+
+    def _nav_draw(self):
+        cv = self.nav
+        if cv is None:
+            return
+        try:
+            cv.delete("all")
+            w = cv.winfo_width()
+        except tk.TclError:
+            return                            # closed meanwhile
+        H = self.NAV_H
+        hover = self.nav_hover
+        if hover is not None and self.NAV[hover][0] != self.tab:
+            round_rect(cv, 0, hover * H + 2, w - 1, hover * H + H - 2, 12,
+                       fill="#111c3b", outline="")
+        y = self.nav_y
+        round_rect(cv, 0, y + 2, w - 1, y + H - 2, 12, fill=ACTIVE, outline=ACTIVE_L)
+        cv.create_rectangle(1, y + 13, 4, y + H - 13, fill=ACCENT, outline="")
+        for i, (key, text) in enumerate(self.NAV):
             on = key == self.tab
-            lbl.configure(fg=CREAM if on else MUTED)
-            bar.configure(bg=GOLD if on else PANEL)
+            cv.create_text(18, i * H + H / 2, text=text, anchor="w",
+                           fill="#ffffff" if on else (HEADING if i == hover else "#aab7cf"),
+                           font=F_NAV_ON if on else F_NAV)
+
+    def _nav_hover(self, i):
+        i = i if i is not None and 0 <= i < len(self.NAV) else None
+        if i != self.nav_hover:
+            self.nav_hover = i
+            self._nav_draw()
+
+    def _nav_click(self, i):
+        if 0 <= i < len(self.NAV):
+            self.show_tab(self.NAV[i][0])
+
+    def _nav_slide(self):
+        """Glide the menu's highlight to the tab just chosen."""
+        target = self._nav_index(self.tab) * self.NAV_H
+        start, t0 = self.nav_y, time.monotonic()
+        self.nav_anim += 1
+        gen = self.nav_anim
+
+        def step():
+            if gen != self.nav_anim:
+                return
+            p = min(1.0, (time.monotonic() - t0) / ANIM_S)
+            self.nav_y = start + (target - start) * (1 - (1 - p) ** 3)
+            self._nav_draw()
+            if p < 1 and self.nav is not None:
+                self.after(ANIM_STEP_MS, step)
+
+        step()
+
+    # ---------- the Sites list
+    def _load_sites(self):
+        """Count the account's cameras by site, for the Sites list."""
+        cv = self.sites_cv
+
+        def work():
+            st, resp = self._api("GET", "/live")
+            data = resp.get("data") if st == 200 else None
+            if not isinstance(data, list):
+                return
+            cams = [c for c in data if isinstance(c, dict)]
+            try:
+                self.after(0, lambda: self.sites_cv is cv and self._set_sites(cams))
+            except (RuntimeError, tk.TclError):
+                pass                          # the window was closed meanwhile
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_sites(self, cams):
+        counts = collections.Counter(c.get("location") or UNASSIGNED for c in cams)
+        self.sites = sorted(counts.items(), key=lambda kv: kv[0].lower())
+        self.sites_total = len(cams)
+        if self.site_sel not in counts:
+            self.site_sel = ALL_SITES
+        self._draw_sites()
+
+    def _site_rows(self):
+        return [(ALL_SITES, self.sites_total), *self.sites]
+
+    def _draw_sites(self):
+        cv = self.sites_cv
+        if cv is None:
+            return
+        try:
+            cv.delete("all")
+            w = cv.winfo_width()
+        except tk.TclError:
+            return
+        y = 0
+        for i, (name, n) in enumerate(self._site_rows()):
+            on = self.tab == "preview" and name == self.site_sel
+            hover = i == self.site_hover and not on
+            round_rect(cv, 1, y + 1, w - 2, y + self.SITE_H, 10,
+                       fill=ACTIVE if on else ("#14203f" if hover else "#0f1834"),
+                       outline=ACTIVE_L if on else (LINE_2 if hover else LINE))
+            font = F_SITE_ON if on else F_SITE
+            mid = y + self.SITE_H / 2 + 1
+            cv.create_text(14, mid, text=elide(name, font, w - 70), anchor="w",
+                           fill="#ffffff" if on else TEXT, font=font)
+            cv.create_text(w - 14, mid, text=str(n), anchor="e", fill=COUNT, font=F_SITE_ON)
+            y += self.SITE_H + self.SITE_GAP
+        cv.configure(scrollregion=(0, 0, w, max(1, y - self.SITE_GAP)))
+
+    def _site_at(self, y):
+        y = self.sites_cv.canvasy(y)
+        i = int(y // (self.SITE_H + self.SITE_GAP))
+        inside = y - i * (self.SITE_H + self.SITE_GAP) <= self.SITE_H
+        return i if inside and 0 <= i < len(self._site_rows()) else None
+
+    def _site_hover(self, i):
+        if i != self.site_hover:
+            self.site_hover = i
+            self._draw_sites()
+
+    def _site_click(self, i):
+        """Show the site's cameras on the Live view tab, as the website does."""
+        if i is None:
+            return
+        self.site_sel = self._site_rows()[i][0]
+        if self.tab != "preview":
+            self.show_tab("preview")
+        else:
+            self._grid_pick_site()
+
+    # ---------- pages
+    def _page_head(self, page, title, sub=""):
+        """The title bar at the top of a page: title and summary on the left,
+        the page's buttons on the right. Returns (title, summary, buttons,
+        the row the title is in)."""
+        head = tk.Frame(page, bg=SIDEBAR, highlightthickness=1, highlightbackground=LINE)
+        head.pack(fill="x", pady=(0, 14))
+        inner = tk.Frame(head, bg=SIDEBAR)
+        inner.pack(fill="x", padx=(22, 14), pady=12)
+        actions = tk.Frame(inner, bg=SIDEBAR)
+        actions.pack(side="right")
+        words = tk.Frame(inner, bg=SIDEBAR)
+        words.pack(side="left", fill="x", expand=True)
+        row = tk.Frame(words, bg=SIDEBAR)
+        row.pack(fill="x")
+        t = tk.Label(row, text=title, bg=SIDEBAR, fg=HEADING, font=F_H1, anchor="w")
+        t.pack(side="left")
+        s = tk.Label(words, text=sub, bg=SIDEBAR, fg=MUTED, font=F_SM,
+                     anchor="w", justify="left")
+        s.pack(fill="x")
+        return t, s, actions, row
+
+    def _slide_in(self, page, dx=26):
+        """Show a page, easing it in from a little to the right."""
+        self.page_anim += 1
+        gen, t0 = self.page_anim, time.monotonic()
+        page.place(x=dx, y=0, relwidth=1, relheight=1)
+
+        def step():
+            if gen != self.page_anim:
+                return
+            p = min(1.0, (time.monotonic() - t0) / ANIM_S)
+            try:
+                page.place_configure(x=round(dx * (1 - p) ** 3))
+            except tk.TclError:
+                return                        # closed meanwhile
+            if p < 1:
+                self.after(ANIM_STEP_MS, step)
+
+        step()
 
     def show_tab(self, key):
         if key == self.tab:
             return
         old, self.tab = self.tab, key
-        self._style_tabs()
+        self._nav_slide()
+        self._draw_sites()
         # Nothing plays while it can't be seen.
         if old == "add":
             self.stop_preview()
@@ -1515,10 +3225,11 @@ class SetupApp(tk.Tk):
         elif old == "playback":
             self.pb_stop()
         pages = {"add": self.page_add, "preview": self.page_prev, "playback": self.page_pb}
-        pages[old].pack_forget()
-        pages[key].pack(fill="both", expand=True, padx=18, pady=16)
+        pages[old].place_forget()
+        self._slide_in(pages[key])
         if key == "preview":
             self.grid_focus = None
+            self._grid_title()
             self._grid_refresh()
         elif key == "playback":
             self._pb_enter()
@@ -1604,47 +3315,42 @@ class SetupApp(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def _build_preview_page(self):
-        page = tk.Frame(self, bg=BG)
+        page = tk.Frame(self.content, bg=BG)
+        # Titled with the site picked in the Sites list.
+        self.grid_title, self.grid_sub, bar, row = self._page_head(page, ALL_SITES)
+        self.grid_count = tk.Label(row, text="", bg=SIDEBAR, fg=MUTED, font=F_SM)
+        self.grid_count.pack(side="left", padx=(14, 0), pady=(6, 0))
 
-        tk.Label(page, text="Live view", bg=BG, fg=CREAM, font=F_H1).pack(anchor="w")
-        # anchor="w": a long folder path is cut at the end, not the start.
-        self.grid_sub = tk.Label(page, text="", bg=BG, fg=MUTED, font=F_SM, anchor="w")
-        self.grid_sub.pack(fill="x")
-
-        bar = tk.Frame(page, bg=BG)
-        bar.pack(fill="x", pady=(10, 12))
-        # Right-hand buttons are packed first so nothing squeezes them out.
-        Btn(bar, "Refresh", self._grid_retry_all, kind="quiet").pack(side="right")
-        self.grid_back = Btn(bar, "◀  All cameras", self._grid_all, kind="ghost")
-        self.grid_count = tk.Label(bar, text="", bg=BG, fg=MUTED, font=F_SM)
-        self.grid_count.pack(side="right", padx=14)
-
-        tk.Label(bar, text="SITE", bg=BG, fg=GOLD, font=F_LBL).pack(side="left", padx=(0, 6))
-        self.grid_site = ttk.Combobox(bar, state="readonly", style="N.TCombobox",
-                                      font=F_BODY, width=24, values=[ALL_SITES])
-        self.grid_site.set(ALL_SITES)
-        self.grid_site.pack(side="left", ipady=3, padx=(0, 18))
-        self.grid_site.bind("<<ComboboxSelected>>", lambda _e: self._grid_pick_site())
-
-        tk.Label(bar, text="SHOW", bg=BG, fg=GOLD, font=F_LBL).pack(side="left", padx=(0, 6))
-        self.grid_size_btns = {}
-        for n in GRID_SIZES:
-            b = Btn(bar, str(n), lambda n=n: self._grid_pick_size(n), small=True)
-            b.pack(side="left", padx=(0, 4))
-            self.grid_size_btns[n] = b
-        self._grid_style_sizes()
-
-        # Page arrows, shown only when there is more than one page.
-        self.grid_nav = tk.Frame(bar, bg=BG)
+        # Left to right: back and page arrows (each shown only when needed),
+        # cameras per page, refresh.
+        self.grid_back = Btn(bar, "◀  All cameras", self._grid_all, kind="ghost", small=True)
+        self.grid_nav = tk.Frame(bar, bg=SIDEBAR)
         Btn(self.grid_nav, "‹", lambda: self._grid_turn(-1), small=True).pack(side="left")
-        self.grid_pages = tk.Label(self.grid_nav, text="", bg=BG, fg=TEXT, font=F_SM, padx=8)
+        self.grid_pages = tk.Label(self.grid_nav, text="", bg=SIDEBAR, fg=TEXT,
+                                   font=F_SM, padx=8)
         self.grid_pages.pack(side="left")
         Btn(self.grid_nav, "›", lambda: self._grid_turn(1), small=True).pack(side="left")
+
+        self.grid_sizes = tk.Frame(bar, bg=SIDEBAR)
+        self.grid_sizes.pack(side="left")
+        self.grid_size_btns = {}
+        for n in GRID_SIZES:
+            k = round(n ** .5)
+            b = Btn(self.grid_sizes, f"{k} × {k}", lambda n=n: self._grid_pick_size(n),
+                    small=True)
+            b.pack(side="left", padx=(0, 6))
+            self.grid_size_btns[n] = b
+        self._grid_style_sizes()
+        Btn(bar, "Refresh", self._grid_retry_all, kind="ghost", small=True).pack(
+            side="left", padx=(6, 0))
 
         self.grid_area = tk.Frame(page, bg=BG)
         self.grid_area.pack(fill="both", expand=True)
         self.grid_area.bind("<Configure>", self._grid_resized)
         return page
+
+    def _grid_title(self):
+        self.grid_title.configure(text=self.site_sel)
 
     def _grid_refresh(self):
         """Load the account's cameras again and show them."""
@@ -1671,10 +3377,8 @@ class SetupApp(tk.Tk):
             self.grid_cams = cams
             if self.grid_focus and self.grid_focus not in cams:
                 self.grid_focus = None
-            sites = sorted({c["location"] or UNASSIGNED for c in cams}, key=str.lower)
-            self.grid_site.configure(values=[ALL_SITES, *sites])
-            if self.grid_site.get() not in sites:
-                self.grid_site.set(ALL_SITES)
+            self._set_sites(cams)
+            self._grid_title()
             self.grid_sub.configure(text=f"{note}  Double-click one to enlarge it.")
             self.update_idletasks()
             self._grid_layout()
@@ -1687,7 +3391,7 @@ class SetupApp(tk.Tk):
                                      "which isn't on this PC yet.")
         msg = tk.Frame(self.grid_area, bg=BG)
         msg.place(relx=.5, rely=.4, anchor="center")
-        tk.Label(msg, text="ffmpeg is needed to show video", bg=BG, fg=CREAM,
+        tk.Label(msg, text="ffmpeg is needed to show video", bg=BG, fg=HEADING,
                  font=F_H2).pack()
         tk.Label(msg, text="It's free and installs in a minute or two.",
                  bg=BG, fg=MUTED, font=F_SM).pack(pady=(4, 14))
@@ -1698,7 +3402,7 @@ class SetupApp(tk.Tk):
             self._lock(True)
             btn.set_enabled(False)
             btn.set_text("Installing ffmpeg…")
-            self.status("Installing ffmpeg…", GOLD)
+            self.status("Installing ffmpeg…", ACCENT)
 
             def work():
                 ok = self.ensure_ffmpeg()
@@ -1720,7 +3424,7 @@ class SetupApp(tk.Tk):
 
     def _grid_visible(self):
         """The cameras the SITE filter lets through."""
-        site = self.grid_site.get()
+        site = self.site_sel
         if site == ALL_SITES:
             return self.grid_cams
         return [c for c in self.grid_cams if (c["location"] or UNASSIGNED) == site]
@@ -1728,6 +3432,8 @@ class SetupApp(tk.Tk):
     def _grid_pick_site(self):
         self.grid_page = 0
         self.grid_focus = None
+        self._grid_title()
+        self._draw_sites()
         self._grid_layout()
 
     def _grid_pick_size(self, n):
@@ -1740,7 +3446,7 @@ class SetupApp(tk.Tk):
 
     def _grid_style_sizes(self):
         for n, b in self.grid_size_btns.items():
-            b.set_kind("primary" if n == self.grid_per_page else "ghost")
+            b.set_kind("on" if n == self.grid_per_page else "ghost")
 
     def _grid_turn(self, step):
         pages = max(1, -(-len(self._grid_visible()) // self.grid_per_page))
@@ -1768,7 +3474,7 @@ class SetupApp(tk.Tk):
         for w in area.winfo_children():
             w.destroy()
         if self.grid_focus:
-            self.grid_back.pack(side="right", padx=(0, 10), before=self.grid_count)
+            self.grid_back.pack(side="left", padx=(0, 10), before=self.grid_sizes)
         else:
             self.grid_back.pack_forget()
 
@@ -1784,7 +3490,7 @@ class SetupApp(tk.Tk):
             shown = cams[first:first + n]
         if pages > 1:
             self.grid_pages.configure(text=f"{self.grid_page + 1} / {pages}")
-            self.grid_nav.pack(side="left", padx=(14, 0))
+            self.grid_nav.pack(side="left", padx=(0, 12), before=self.grid_sizes)
         else:
             self.grid_nav.pack_forget()
 
@@ -1792,7 +3498,7 @@ class SetupApp(tk.Tk):
             self.grid_count.configure(text="")
             msg = tk.Frame(area, bg=BG)
             msg.place(relx=.5, rely=.4, anchor="center")
-            tk.Label(msg, text="No cameras yet", bg=BG, fg=CREAM, font=F_H2).pack()
+            tk.Label(msg, text="No cameras yet", bg=BG, fg=HEADING, font=F_H2).pack()
             if self._is_viewer():
                 tk.Label(msg, text="No cameras have been shared with you yet. "
                                    "Ask an owner to add them.",
@@ -1827,7 +3533,7 @@ class SetupApp(tk.Tk):
         inner.place(relx=.5, y=0, anchor="n")
         gen = self.grid_gen
         # Name the site on each tile while cameras of several sites are mixed.
-        mixed = self.grid_site.get() == ALL_SITES
+        mixed = self.site_sel == ALL_SITES
         for i, cam in enumerate(shown):
             t = PreviewTile(inner, self, cam, vw, vh, fps, prefer_sub, self._grid_open,
                             subtitle=cam.get("location", "") if mixed else "")
@@ -1904,17 +3610,12 @@ class SetupApp(tk.Tk):
     PB_FROM_NVR = "Recorder (DVR/NVR)"
 
     def _build_playback_page(self):
-        page = tk.Frame(self, bg=BG)
-
-        head = tk.Frame(page, bg=BG)
-        head.pack(fill="x")
-        tk.Label(head, text="Playback", bg=BG, fg=CREAM, font=F_H1).pack(anchor="w")
-        tk.Label(head, text="Plays the recordings saved on this PC, or straight from the "
-                            "recorder's own disk. Neither affects the live stream.\nFrom the "
-                            "recorder, check the time printed on the picture: one with no "
-                            "footage for that moment may show live video instead.",
-                 bg=BG, fg=MUTED, font=F_SM, anchor="w", justify="left").pack(
-                     fill="x", pady=(0, 12))
+        page = tk.Frame(self.content, bg=BG)
+        self._page_head(page, "Playback",
+                        "Plays the recordings saved on this PC, or straight from the "
+                        "recorder's own disk. Neither affects the live stream.\nFrom the "
+                        "recorder, check the time printed on the picture: one with no "
+                        "footage for that moment may show live video instead.")
 
         # ---- what to play
         pick = card(page)
@@ -1923,7 +3624,7 @@ class SetupApp(tk.Tk):
         row.pack(fill="x", padx=14, pady=10)
 
         def lbl(text):
-            tk.Label(row, text=text, bg=PANEL, fg=GOLD, font=F_LBL).pack(
+            tk.Label(row, text=text, bg=PANEL, fg=LABEL, font=F_LBL).pack(
                 side="left", padx=(0, 6))
 
         lbl("CAMERA")
@@ -1953,7 +3654,7 @@ class SetupApp(tk.Tk):
         tk.Frame(pick, bg=LINE, height=1).pack(fill="x", padx=14)
         rec = tk.Frame(pick, bg=PANEL)
         rec.pack(fill="x", padx=14, pady=10)
-        tk.Label(rec, text="RECORD ON THIS PC", bg=PANEL, fg=GOLD, font=F_LBL).pack(
+        tk.Label(rec, text="RECORD ON THIS PC", bg=PANEL, fg=LABEL, font=F_LBL).pack(
             side="left", padx=(0, 6))
         self.pb_keep = ttk.Combobox(rec, state="readonly", style="N.TCombobox",
                                     font=F_BODY, width=7,
@@ -1977,7 +3678,7 @@ class SetupApp(tk.Tk):
             Btn(ctl, text, lambda s=secs: self.pb_jump(s),
                 kind="ghost").pack(side="left", padx=(0, 6))
         Btn(ctl, "Stop", self.pb_stop, kind="quiet").pack(side="right")
-        self.pb_pos = tk.Label(ctl, text="", bg=BG, fg=CREAM,
+        self.pb_pos = tk.Label(ctl, text="", bg=BG, fg=HEADING,
                                font=("Segoe UI Semibold", 11))
         self.pb_pos.pack(side="right", padx=14)
 
@@ -1988,20 +3689,18 @@ class SetupApp(tk.Tk):
         # ---- the picture
         vid = card(page)
         vid.pack(fill="both", expand=True, pady=(12, 0))
-        bar = tk.Frame(vid, bg=PANEL, height=PreviewTile.HEAD)
+        bar = tk.Frame(vid, bg=PANEL, height=32)
         bar.pack(fill="x")
         bar.pack_propagate(False)
         self.pb_badge = tk.Label(bar, text="", bg=PANEL, fg=MUTED, font=F_LBL)
         self.pb_badge.pack(side="right", padx=8)
-        self.pb_title = tk.Label(bar, text="", bg=PANEL, fg=CREAM,
+        self.pb_title = tk.Label(bar, text="", bg=PANEL, fg=HEADING,
                                  font=("Segoe UI Semibold", 9), anchor="w")
         self.pb_title.pack(side="left", padx=(8, 4))
         self.pb_box = tk.Frame(vid, bg=VIDEO)
         self.pb_box.pack(fill="both", expand=True)
-        self.pb_view = tk.Label(self.pb_box, bg=VIDEO, fg=VIDEO_T, font=F_SM,
-                                justify="center", wraplength=520, bd=0,
-                                padx=0, pady=0)
-        self.pb_view.place(relx=.5, rely=.5, anchor="center")
+        self.pb_view = VideoView(self.pb_box, font=F_BODY)
+        self.pb_view.place(x=0, y=0, relwidth=1, relheight=1)
         return page
 
     def _pb_enter(self):
@@ -2139,7 +3838,7 @@ class SetupApp(tk.Tk):
             self._pb_show_text("Finding the recording…")
         elif not cont:                        # carrying on keeps the last picture
             self._pb_show_text("Finding the recording…")
-        self._pb_badge("LOADING…", GOLD)
+        self._pb_badge("LOADING…", ACCENT)
         self._pb_update_pos()
         self.after(PV_TICK_MS, lambda: self._pb_tick(s))
         return s
@@ -2279,8 +3978,8 @@ class SetupApp(tk.Tk):
         self.pb_stop()                        # it may be playing one of those files
         self._lock(True)
         self.pb_keep_btn.set_enabled(False)
-        self.pb_rec_info.configure(text="Saving…", fg=GOLD)
-        self.status("Changing recording…", GOLD)
+        self.pb_rec_info.configure(text="Saving…", fg=ACCENT)
+        self.status("Changing recording…", ACCENT)
 
         def work():
             if days:
@@ -2328,7 +4027,7 @@ class SetupApp(tk.Tk):
                 return
             s.frames += 1
             if s.frames == 1:
-                self.pb_view.configure(image=self.pb_img, text="")
+                self.pb_view.show_image(self.pb_img)
                 self._pb_badge("▶ PLAYING", OK)
         self._pb_update_pos()
 
@@ -2422,7 +4121,7 @@ class SetupApp(tk.Tk):
             self.pb_pos.configure(text=text)
 
     def _pb_show_text(self, text):
-        self.pb_view.configure(image="", text=text)
+        self.pb_view.show_text(text)
 
     def _pb_badge(self, text, color):
         self.pb_badge.configure(text=text, fg=color)
@@ -2498,7 +4197,7 @@ class SetupApp(tk.Tk):
         if self.busy:
             return
         self._lock(True)
-        self.status("Installing FFmpeg & IIS…", GOLD)
+        self.status("Installing FFmpeg & IIS…", ACCENT)
         self.log("Starting automated setup for FFmpeg and IIS (Port 8080)…", "dim")
 
         def work():
@@ -2541,7 +4240,7 @@ class SetupApp(tk.Tk):
         if self.busy:
             return
         self.log("Scanning the network for cameras…", "dim")
-        self.status("Scanning…", GOLD)
+        self.status("Scanning…", ACCENT)
 
         def work():
             prefix = ".".join(local_ip().split(".")[:3])
@@ -2846,7 +4545,7 @@ class SetupApp(tk.Tk):
             return
         if not self.ensure_ffmpeg():
             return
-        self.status("Testing the camera…", GOLD)
+        self.status("Testing the camera…", ACCENT)
         self.log("Testing the camera…", "dim")
         self.pv_retries = 0
         self.start_preview()
@@ -2871,7 +4570,7 @@ class SetupApp(tk.Tk):
             self.pv_img = tk.PhotoImage(width=w, height=h)
         if not (reconnect and same_size):     # a reconnect keeps the last picture
             self._pv_show_text("Connecting to the camera…")
-        self._pv_badge("RECONNECTING…" if reconnect else "CONNECTING…", WARN if reconnect else GOLD)
+        self._pv_badge("RECONNECTING…" if reconnect else "CONNECTING…", WARN if reconnect else ACCENT)
         self.btn_test.set_text("Stop preview")
         self.after(PV_TICK_MS, lambda: self._pv_tick(s))
 
@@ -2911,7 +4610,7 @@ class SetupApp(tk.Tk):
 
     def _pv_on_live(self, s):
         self.pv_retries = 0
-        self.pv_view.configure(image=self.pv_img, text="")
+        self.pv_view.show_image(self.pv_img)
         codec, res = s.info or ("", "")
         detail = f"   {codec.upper()} · {res.replace('x', '×')}" if s.info else ""
         self._pv_badge("● LIVE" + detail, OK)
@@ -2950,7 +4649,7 @@ class SetupApp(tk.Tk):
             self.start_preview(s.url, reconnect=True)
 
     def _pv_show_text(self, text):
-        self.pv_view.configure(image="", text=text)
+        self.pv_view.show_text(text)
 
     def _pv_badge(self, text, color):
         self.pv_badge.configure(text=text, fg=color)
@@ -2964,7 +4663,6 @@ class SetupApp(tk.Tk):
         h = max(120, min(w * 9 // 16, int(e.height * 0.42)))
         if abs(int(self.pv_box.cget("height")) - h) > 2:
             self.pv_box.configure(height=h)
-        self.pv_view.configure(wraplength=max(200, w - 40))
 
     # ------------------------------------------------------------ the run
     def start_wizard(self):
@@ -2991,7 +4689,7 @@ class SetupApp(tk.Tk):
 
         self.log("", "dim")
         self.log("──── Setting up ────", "dim")
-        self.after(0, lambda: self.status("Working…", GOLD))
+        self.after(0, lambda: self.status("Working…", ACCENT))
 
         if not self.ensure_ffmpeg():
             return done("ffmpeg missing", BAD)
