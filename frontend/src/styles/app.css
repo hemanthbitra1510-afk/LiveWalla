@@ -610,7 +610,11 @@ textarea.form-control { height: auto; min-height: 90px; padding: 10px 14px; resi
   border-color: var(--active-line);
   box-shadow: var(--shadow), 0 0 0 1px var(--active-line), 0 18px 44px -20px rgba(37, 99, 235, .8);
 }
-.tile video { width: 100%; aspect-ratio: 16/9; display: block; background: transparent; object-fit: cover; }
+.tile video {
+  width: 100%; aspect-ratio: 16/9; display: block; background: transparent; object-fit: cover;
+  transform: scale(var(--camera-zoom, 1)); transform-origin: center;
+  transition: transform .18s ease-out;
+}
 
 .live-dot {
   position: absolute; top: 10px; left: 10px; z-index: 2;
@@ -655,6 +659,8 @@ textarea.form-control { height: auto; min-height: 90px; padding: 10px 14px; resi
 }
 .tile-btn:hover { background: rgba(37, 99, 235, .55); border-color: rgba(147, 197, 253, .6); text-decoration: none; }
 .tile-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(56, 189, 248, .5); }
+.tile-btn:disabled { opacity: .42; cursor: default; }
+.tile-btn.zoom-reset { width: auto; min-width: 42px; padding: 0 7px; font-size: .72rem; font-weight: 700; }
 
 .tile-msg {
   position: absolute; inset: 0;
