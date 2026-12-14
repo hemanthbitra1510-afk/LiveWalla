@@ -17,7 +17,7 @@ copy in this package):
 
     // Default streaming server (VPS). Set once — every camera uses it.
     'stream' => [
-        'host'   => 'stream.norissolutions.com',
+        'host'   => 'stream.norisvue.com',
         'port'   => 8888,
         'scheme' => 'https',
     ],
@@ -27,7 +27,7 @@ copy in this package):
 That's it. From then on, `StreamUrl` builds every camera's preview as:
 
 ```
-https://stream.norissolutions.com:8888/<stream_name>/index.m3u8
+https://stream.norisvue.com:8888/<stream_name>/index.m3u8
 ```
 
 which is reachable from anywhere, so customers see preview on mobile data, other

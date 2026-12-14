@@ -54,7 +54,7 @@ return [
         'env'    => env('APP_ENV', 'production'),
         'debug'  => filter_var(env('APP_DEBUG', 'false'), FILTER_VALIDATE_BOOL),
         // Comma separated list of allowed origins for CORS.
-        'cors_origins' => env('CORS_ORIGINS', 'https://cctv.norissolutions.com,http://localhost:5173'),
+        'cors_origins' => env('CORS_ORIGINS', 'https://norisvue.com,http://localhost:5173'),
     ],
 
     'db' => [
@@ -87,7 +87,7 @@ return [
     //  overrides this. Set host to '' to disable and use each site's IP.
     // -----------------------------------------------------------------
     'stream' => [
-        'host'   => env('STREAM_HOST', 'stream.norissolutions.com'),
+        'host'   => env('STREAM_HOST', 'stream.norisvue.com'),
         'port'   => (int) env('STREAM_PORT', '8888'),
         'scheme' => env('STREAM_SCHEME', 'https'),
     ],

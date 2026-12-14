@@ -21,7 +21,7 @@ hands raw frames to tkinter.
 
 Build (or double-click build_exe.bat):
     python -m pip install pyinstaller
-    python -m PyInstaller --onefile --windowed --clean --name LiveWalla ^
+    python -m PyInstaller --onefile --windowed --clean --uac-admin --name NorisVue ^
         --icon noris.ico --version-file version_info.txt noris_setup.py
 """
 
@@ -35,12 +35,14 @@ import queue
 import shutil
 import socket
 import ctypes
+import tempfile
 import subprocess
 import threading
 import ipaddress
 import itertools
 import collections
 from datetime import datetime, timedelta, timezone
+from xml.sax.saxutils import escape as xml_escape, unescape as xml_unescape
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -50,12 +52,12 @@ from tkinter import ttk, messagebox
 import tkinter.font as tkfont
 
 # ---------------------------------------------------------------- settings
-APP_TITLE    = "Live Walla Setup"
-API_BASE     = "https://livewalla.norissolutions.com/backend"
-SITE_URL     = "https://livewalla.norissolutions.com"
+APP_TITLE    = "NorisVue Setup"
+API_BASE     = "https://norisvue.com/backend"
+SITE_URL     = "https://norisvue.com"
 CREDIT       = "Designed & Developed by Hemanth"
 COPYRIGHT    = "© 2026 Noris Solutions Pvt. Ltd. All Rights Reserved."
-PRODUCT      = "Live Walla 1.0"
+PRODUCT      = "NorisVue 1.0"
 TAGLINE      = "Secure Video Surveillance Platform"
 FFMPEG_HELP  = "https://www.gyan.dev/ffmpeg/builds/"
 DEFAULT_ROOT = r"D:\LiveStreaming"
@@ -63,7 +65,7 @@ IIS_SITE     = "NorisCameraLive"
 IIS_PORT     = 8080
 
 # Streaming server, used when a site has no reachable address of its own.
-PUSH_HOST    = "stream.norissolutions.com"
+PUSH_HOST    = "stream.norisvue.com"
 PUSH_RTMP    = 1935      # the PC pushes here
 PUSH_HLS     = 8888      # viewers watch from here (https)
 
@@ -151,8 +153,10 @@ HIK_PLAYBACK_UTC = False
 #   <SAVE TO>\record_<stream>.bat                           the recorder
 #
 # Recordings older than the days chosen are deleted every few minutes. If the
-# disk still runs low, the oldest go first, so the live stream (which writes
-# to the same disk) always has room.
+# disk still runs low, the oldest recordings of any camera on this PC go
+# first, as a DVR overwrites its oldest footage: recording never stops for
+# want of space, playback always has the latest, and the live stream (which
+# writes to the same disk) always has room.
 REC_DIR         = "recordings"
 REC_KEEP_DAYS   = (0, 1, 2, 3, 7, 15, 30)   # choices offered; 0 = not recorded
 REC_DEFAULT     = 1
@@ -540,6 +544,165 @@ def find_local_cameras(root):
     return cams
 
 
+# ============================================================ start at power-on
+# Each camera's scripts (start_<stream>.bat, record_<stream>.bat) start at
+# power-on from a Task Scheduler task, NORIS_<stream> or NORIS_REC_<stream>,
+# that runs as SYSTEM, so they come back before anyone signs in. The task is
+# written out in full because the short "schtasks /sc onstart" form keeps
+# Windows' defaults, which suit nothing that runs day and night:
+#   - it does not start while the PC is on battery (a laptop, or a desktop
+#     whose UPS is plugged in by USB), and is stopped when it goes on battery;
+#   - it is stopped after 3 days;
+#   - it runs below normal priority, where this app's own playback starves it.
+# And "at startup" never comes while Windows' Fast Startup is on: then Shut
+# down hibernates the PC and switching it on resumes it, so nothing starts.
+# Fast Startup is turned off, as unticking it in Power Options does.
+BOOT_TASK_MARK = "NorisVue: starts at every power-on (v2)"   # in tasks made so
+POWER_KEY      = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power"
+POWER_POLICY   = r"SOFTWARE\Policies\Microsoft\Windows\System"
+
+
+def boot_task_xml(bat):
+    """Task Scheduler's description of a task that runs `bat` as SYSTEM at
+    every boot, for as long as it runs, on mains or battery."""
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '  <RegistrationInfo>\n'
+        '    <Author>NorisVue</Author>\n'
+        f'    <Description>{xml_escape(BOOT_TASK_MARK)}</Description>\n'
+        '  </RegistrationInfo>\n'
+        '  <Triggers>\n'
+        '    <BootTrigger>\n'
+        '      <Enabled>true</Enabled>\n'
+        '    </BootTrigger>\n'
+        '  </Triggers>\n'
+        '  <Principals>\n'
+        '    <Principal id="Author">\n'
+        '      <UserId>S-1-5-18</UserId>\n'
+        '      <RunLevel>HighestAvailable</RunLevel>\n'
+        '    </Principal>\n'
+        '  </Principals>\n'
+        '  <Settings>\n'
+        '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n'
+        '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n'
+        '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n'
+        '    <AllowHardTerminate>true</AllowHardTerminate>\n'
+        '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n'
+        '    <IdleSettings>\n'
+        '      <StopOnIdleEnd>false</StopOnIdleEnd>\n'
+        '      <RestartOnIdle>false</RestartOnIdle>\n'
+        '    </IdleSettings>\n'
+        '    <AllowStartOnDemand>true</AllowStartOnDemand>\n'
+        '    <Enabled>true</Enabled>\n'
+        '    <Hidden>false</Hidden>\n'
+        '    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n'
+        '    <WakeToRun>false</WakeToRun>\n'
+        '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n'
+        '    <Priority>5</Priority>\n'
+        '  </Settings>\n'
+        '  <Actions Context="Author">\n'
+        '    <Exec>\n'
+        f'      <Command>"{xml_escape(bat)}"</Command>\n'
+        f'      <WorkingDirectory>{xml_escape(os.path.dirname(bat))}</WorkingDirectory>\n'
+        '    </Exec>\n'
+        '  </Actions>\n'
+        '</Task>\n')
+
+
+def register_boot_task(task, bat):
+    """Create or replace the task `task`, as boot_task_xml(bat). Needs
+    administrator rights. A copy of the camera already running carries on.
+    True if Windows took it."""
+    fd, path = tempfile.mkstemp(prefix="norisvue_", suffix=".xml")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-16") as fh:
+            fh.write(boot_task_xml(bat))
+        rc, _ = run(["schtasks", "/create", "/tn", task, "/xml", path, "/f"], timeout=60)
+        return rc == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def boot_task_bat(task_xml):
+    """The script a task runs, read from its XML; "" if it runs no .bat."""
+    m = re.search(r'<Command>\s*"?([^"<]+?\.bat)"?\s*</Command>', task_xml, re.I)
+    return xml_unescape(m.group(1)) if m else ""
+
+
+def startup_folder():
+    """The signed-in user's Startup folder: what is in it runs at sign-in."""
+    return os.path.join(os.environ.get("APPDATA", ""),
+                        r"Microsoft\Windows\Start Menu\Programs\Startup")
+
+
+def hidden_launcher(bat):
+    """A .vbs that runs `bat` with no window at all. A .bat started at
+    sign-in shows a console window, however briefly; this shows nothing."""
+    return ("' NorisVue - runs the camera quietly\r\n"
+            f'CreateObject("WScript.Shell").Run """{bat}""", 0, False\r\n')
+
+
+def login_stubs():
+    """Cameras that start only when someone signs in, because NorisVue ran
+    without administrator rights when they were set up: (name, stub, script)
+    for each launcher it left in the Startup folder. Only a stub that runs
+    this app's own script for the camera it is named after is returned."""
+    folder = startup_folder()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    found = []
+    for fn in names:
+        name, ext = os.path.splitext(fn)
+        if ext.lower() not in (".bat", ".vbs"):
+            continue
+        stub = os.path.join(folder, fn)
+        try:
+            with open(stub, errors="replace") as fh:
+                m = re.search(r'"+([^"\r\n]+?\.(?:bat|vbs))"+', fh.read(4096), re.I)
+        except OSError:
+            continue
+        if not m:
+            continue
+        bat = os.path.splitext(m.group(1))[0] + ".bat"
+        want = f"record_{name[4:]}.bat" if name.startswith("REC_") else f"start_{name}.bat"
+        if os.path.basename(bat).lower() == want.lower() and os.path.isfile(bat):
+            found.append((name, stub, bat))
+    return found
+
+
+def fast_startup_on():
+    """Is Windows' Fast Startup on? A group policy that requires it wins."""
+    import winreg
+
+    def value(sub):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as k:
+                return winreg.QueryValueEx(k, "HiberbootEnabled")[0]
+        except OSError:
+            return None
+    return value(POWER_POLICY) == 1 or value(POWER_KEY) == 1
+
+
+def turn_off_fast_startup():
+    """Turn Fast Startup off. Needs administrator rights. True if it is off."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, POWER_KEY, 0,
+                            winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "HiberbootEnabled", 0, winreg.REG_DWORD, 0)
+    except OSError:
+        pass
+    return not fast_startup_on()
+
+
 # ============================================================ recording
 REC_NAME = re.compile(r"(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)\.mkv", re.I)
 
@@ -663,9 +826,11 @@ def recorder_script(ffmpeg, url, root, stream, cam_name, days, old_ffmpeg=False)
 
     Two loops in one script: ffmpeg copying the camera into 10-minute files
     (restarted if it stops), and a clean-up every few minutes that deletes
-    recordings older than `days` and, if the disk is still low, the oldest.
-    The clean-up reads KEEP_DAYS and REC from the environment, so neither
-    needs quoting for PowerShell.
+    this camera's recordings older than `days` and then, while the disk is
+    low, the oldest recordings of every camera on this PC, oldest first, as a
+    DVR overwrites. Each camera's newest file is never deleted: it may be the
+    one being written. The clean-up reads KEEP_DAYS and REC from the
+    environment, so neither needs quoting for PowerShell.
     """
     folder = rec_folder(root, stream)
     logs = os.path.join(root, "logs")
@@ -681,23 +846,29 @@ def recorder_script(ffmpeg, url, root, stream, cam_name, days, old_ffmpeg=False)
             f'-fflags +genpts -i "{url}" -map 0:v:0 -c copy -an '
             f'-f segment -segment_time {REC_SEGMENT_S} -segment_atclocktime 1 '
             f'-reset_timestamps 1 -strftime 1 "{folder}\\%Y-%m-%d_%H-%M-%S.mkv"')
-    clean =("$d = $env:REC; "
+    # $f: every camera's recordings but its newest, oldest first. Files are
+    # named by when they start, so sorting by name sorts by time.
+    clean =("$d = $env:REC; $top = [IO.Path]::GetDirectoryName($d); "
              "$cut = (Get-Date).AddDays(0 - [int]$env:KEEP_DAYS); "
              "Get-ChildItem -LiteralPath $d -Filter *.mkv | "
              "Where-Object { $_.LastWriteTime -lt $cut } | "
              "Remove-Item -Force -ErrorAction SilentlyContinue; "
-             "$f = @(Get-ChildItem -LiteralPath $d -Filter *.mkv | Sort-Object Name); "
+             "$f = @(Get-ChildItem -LiteralPath $top -Directory | ForEach-Object { "
+             "$g = @(Get-ChildItem -LiteralPath $_.FullName -Filter *.mkv | Sort-Object Name); "
+             "if ($g.Count -gt 1) { $g[0..($g.Count - 2)] } } | Sort-Object Name); "
              "$i = 0; "
-             "while ($i -lt $f.Count - 1 -and "
+             "while ($i -lt $f.Count -and "
              f"(New-Object IO.DriveInfo $d).AvailableFreeSpace -lt {REC_MIN_FREE_GB}GB) "
              "{ Remove-Item -LiteralPath $f[$i].FullName -Force "
              "-ErrorAction SilentlyContinue; $i++ }")
     lines = [
         "@echo off",
-        f"rem Live Walla - records {name} on this PC, for playback.",
+        f"rem NorisVue - records {name} on this PC, for playback.",
         "rem It runs apart from the live stream and never touches it.",
         "rem Recordings older than KEEP_DAYS days are deleted. Change it in",
-        "rem Live Walla (Playback tab), or here and restart this script.",
+        "rem NorisVue (Playback tab), or here and restart this script.",
+        "rem When the disk runs low, the oldest recordings of any camera on",
+        "rem this PC are deleted first, so recording never stops.",
         f'set "KEEP_DAYS={days}"',
         f'set "REC={pct(folder)}"',
         'if "%~1"=="cleanup" goto cleanup',
@@ -2243,7 +2414,7 @@ class SetupApp(tk.Tk):
         logo(parent, 40).pack(side="left")
         words = tk.Frame(parent, bg=bg)
         words.pack(side="left", padx=(12, 0))
-        tk.Label(words, text="Live Walla", bg=bg, fg=HEADING,
+        tk.Label(words, text="NorisVue", bg=bg, fg=HEADING,
                  font=("Segoe UI Semibold", 13)).pack(anchor="w")
         if sub:
             tk.Label(words, text=elide(sub, F_SM, 150), bg=bg, fg=MUTED,
@@ -2456,7 +2627,7 @@ class SetupApp(tk.Tk):
             rise into place (or only fade in, with rise=False) as the screen opens."""
             texts.append((x, y, at, rise, kw))
 
-        # ---------- left: a pane of glass saying what Live Walla does ----------
+        # ---------- left: a pane of glass saying what NorisVue does ----------
         pad = 20
         side = (pad, pad, snap(pad + (W - 3 * pad) * 1.05 / 2.05), snap(H - pad))
         sx1, sy1, sx2, sy2 = side
@@ -2467,7 +2638,7 @@ class SetupApp(tk.Tk):
 
         top = sy1 + 26
         sc.add(brand_mark((ix, top, ix + 42, top + 42)))
-        text(ix + 56, top + 2, 0, text="Live Walla", font=("Segoe UI Semibold", 13), fill=HEADING)
+        text(ix + 56, top + 2, 0, text="NorisVue", font=("Segoe UI Semibold", 13), fill=HEADING)
         text(ix + 56, top + 24, .03, text="Secure Video Surveillance", font=F_SM, fill=MUTED)
 
         step = line_height(F_CREDIT) + 1
@@ -2588,7 +2759,7 @@ class SetupApp(tk.Tk):
         y = cy1 + 26
         text(fx1, y, .1, text="Welcome back", font=F_CARD_H, fill="#e8eef9")
         y += lh2
-        text(fx1, y, .15, text="Sign in with your Live Walla account.", font=F_BODY, fill=MUTED)
+        text(fx1, y, .15, text="Sign in with your NorisVue account.", font=F_BODY, fill=MUTED)
         y += lhb + 18
         for label, field in zip(("Email", "Password"), self.login_fields):
             text(fx1, y, .2 + .07 * (label == "Password"), False,   # just above its box: fade only
@@ -2758,7 +2929,8 @@ class SetupApp(tk.Tk):
 
         self._toggle_site()
         self._load_sites()
-        threading.Thread(target=self._check_env, daemon=True).start()
+        threading.Thread(target=lambda: (self._check_env(), self.repair_autostart()),
+                         daemon=True).start()
         # A viewer can only watch, so open straight on Live view.
         if self._is_viewer():
             self.show_tab("preview")
@@ -3960,7 +4132,7 @@ class SetupApp(tk.Tk):
             messagebox.showwarning(
                 "Administrator needed",
                 "Changing recording needs administrator rights.\n\n"
-                "Close Live Walla, right-click it and choose “Run as administrator”.")
+                "Close NorisVue, right-click it and choose “Run as administrator”.")
             return
         days = keep_days_of(self.pb_keep.get())
         root, stream = self._save_root(), cam["stream"]
@@ -4351,7 +4523,7 @@ class SetupApp(tk.Tk):
             with open(os.path.join(root, "stop_all_cameras.bat"), "w", newline="") as fh:
                 fh.write(
                     "@echo off\r\n"
-                    "title Live Walla - Stop all cameras\r\n"
+                    "title NorisVue - Stop all cameras\r\n"
                     "echo Stopping every camera on this PC...\r\n"
                     "taskkill /F /IM ffmpeg.exe >nul 2>&1\r\n"
                     "if errorlevel 1 (echo None were running.) else (echo Stopped.)\r\n"
@@ -4401,63 +4573,117 @@ class SetupApp(tk.Tk):
             run([appcmd, "set", "config", "/section:staticContent",
                  f"/+[fileExtension='{ext}',mimeType='{mime}']"], timeout=30)
 
-        for old in (f"NORIS CCTV {IIS_PORT}", f"Live Walla {IIS_PORT}"):
+        for old in (f"NORIS CCTV {IIS_PORT}", f"Live Walla {IIS_PORT}",
+                    f"NorisVue {IIS_PORT}"):
             run(["netsh", "advfirewall", "firewall", "delete", "rule",
                  f"name={old}"], timeout=30)
         run(["netsh", "advfirewall", "firewall", "add", "rule",
-             f"name=Live Walla {IIS_PORT}", "dir=in", "action=allow",
+             f"name=NorisVue {IIS_PORT}", "dir=in", "action=allow",
              "protocol=TCP", f"localport={IIS_PORT}"], timeout=30)
         self.log("✔ Firewall opened", "ok")
         return True
 
     def enable_autostart(self, stream_name, bat):
-        """Bring the camera back by itself after a restart."""
+        """Bring the camera back by itself, with no window: at every power-on,
+        before anyone signs in, from a boot task run as SYSTEM, which has no
+        desktop to show a window on. That needs administrator rights; without
+        them, at sign-in, from a hidden launcher in the Startup folder."""
         task = f"NORIS_{stream_name}"
-        vbs = os.path.splitext(bat)[0] + ".vbs"
-        launch = vbs if os.path.isfile(vbs) else bat
-        startup = os.path.join(os.environ.get("APPDATA", ""),
-                               r"Microsoft\Windows\Start Menu\Programs\Startup")
-        stub = os.path.join(startup, f"{stream_name}.bat")
+        startup = startup_folder()
+        stubs = [os.path.join(startup, f"{stream_name}{ext}") for ext in (".bat", ".vbs")]
 
-        if is_admin():
-            if os.path.isfile(stub):
+        def drop_stubs():
+            for stub in stubs:
                 try:
                     os.remove(stub)
                 except OSError:
                     pass
+
+        if is_admin():
             run(["schtasks", "/delete", "/tn", task, "/f"], timeout=30)
-            rc, _ = run(["schtasks", "/create", "/tn", task, "/tr", f'"{bat}"',
-                         "/sc", "onstart", "/rl", "highest", "/ru", "SYSTEM", "/f"],
-                        timeout=60)
-            if rc == 0:
-                self.log("✔ Starts automatically at boot", "ok")
+            ok = register_boot_task(task, bat)
+            if not ok:        # the short form: at boot, with Windows' defaults
+                rc, _ = run(["schtasks", "/create", "/tn", task, "/tr", f'"{bat}"',
+                             "/sc", "onstart", "/rl", "highest", "/ru", "SYSTEM", "/f"],
+                            timeout=60)
+                ok = rc == 0
+            if ok:
+                drop_stubs()              # or it would start a second copy at sign-in
+                self.log("✔ Starts automatically at every power-on, hidden", "ok")
+                self.ensure_real_boot()
                 return True
-            self.log("… Boot task refused; using login startup instead", "warn")
+            self.log("… Boot task refused; using sign-in startup instead", "warn")
 
         run(["schtasks", "/delete", "/tn", task, "/f"], timeout=30)
+        drop_stubs()
         try:
             os.makedirs(startup, exist_ok=True)
-            with open(stub, "w", newline="") as fh:
-                fh.write("@echo off\r\n")
-                if launch.lower().endswith(".vbs"):
-                    fh.write(f'wscript.exe "{launch}"\r\n')
-                else:
-                    fh.write(f'start "" "{launch}"\r\n')
-            self.log("✔ Starts automatically when you log in", "ok")
+            with open(stubs[1], "w", newline="", errors="replace") as fh:
+                fh.write(hidden_launcher(bat))
+            self.log("✔ Starts automatically when you sign in, hidden", "ok")
+            self.log("… To start at power-on, before anyone signs in, "
+                     "open NorisVue as administrator once", "warn")
             return True
         except Exception as e:
             self.log(f"… Could not set automatic start: {e}", "warn")
             return False
 
+    def ensure_real_boot(self):
+        """Boot tasks only start when Windows really starts. With Fast Startup
+        on, switching the PC on resumes it instead, and the cameras stay off,
+        so turn it off. Needs administrator rights."""
+        if not fast_startup_on():
+            return
+        if turn_off_fast_startup():
+            self.log("✔ Windows Fast Startup turned off, so cameras start "
+                     "every time the PC is switched on", "ok")
+        else:
+            self.log("… Windows Fast Startup is on: cameras start after a Restart, "
+                     "but not after Shut down. Turn it off in Power Options.", "warn")
+
+    def repair_autostart(self):
+        """Make every camera on this PC start at every power-on, with no
+        window. Cameras set up by an older NorisVue have boot tasks with
+        Windows' defaults (see "start at power-on"): rewrite them. Cameras set
+        up while it ran without administrator rights start only at sign-in,
+        from the Startup folder: give them a boot task in its place. Also make
+        sure switching the PC on really boots it. Cameras running carry on.
+        Needs administrator rights."""
+        if not is_admin():
+            return
+        rc, out = run(["schtasks", "/query", "/fo", "csv", "/nh"], timeout=120)
+        tasks = sorted(set(re.findall(r'^"\\(NORIS_[^"\\]+)"', out, re.M)))
+        stubs = login_stubs()
+        if not tasks and not stubs:
+            return                            # no camera starts on this PC
+        fixed = 0
+        for task in tasks:
+            rc, desc = run(["schtasks", "/query", "/tn", task, "/xml"], timeout=30)
+            if rc != 0 or BOOT_TASK_MARK in desc:
+                continue
+            bat = boot_task_bat(desc)
+            if os.path.isfile(bat) and register_boot_task(task, bat):
+                fixed += 1
+        for name, stub, bat in stubs:
+            if register_boot_task(f"NORIS_{name}", bat):
+                try:
+                    os.remove(stub)           # the boot task starts it now
+                except OSError:
+                    pass
+                fixed += 1
+        if fixed:
+            self.log(f"✔ {fixed} camera script{'' if fixed == 1 else 's'} "
+                     "set to start at every power-on", "ok")
+        self.ensure_real_boot()
+
     def disable_autostart(self, name):
         """Undo enable_autostart(name, …)."""
         run(["schtasks", "/delete", "/tn", f"NORIS_{name}", "/f"], timeout=30)
-        try:
-            os.remove(os.path.join(os.environ.get("APPDATA", ""),
-                                   r"Microsoft\Windows\Start Menu\Programs\Startup",
-                                   f"{name}.bat"))
-        except OSError:
-            pass
+        for ext in (".bat", ".vbs"):
+            try:
+                os.remove(os.path.join(startup_folder(), f"{name}{ext}"))
+            except OSError:
+                pass
 
     # ------------------------------------------------ recording on this PC
     def write_rec_web_config(self, folder):
@@ -4467,7 +4693,7 @@ class SetupApp(tk.Tk):
             with open(os.path.join(folder, "web.config"), "w", encoding="utf-8") as fh:
                 fh.write(
                     '<?xml version="1.0" encoding="UTF-8"?>\n'
-                    '<!-- Written by Live Walla. Recordings stay on this PC: '
+                    '<!-- Written by NorisVue. Recordings stay on this PC: '
                     'nothing in this folder is served. -->\n'
                     '<configuration>\n'
                     '    <system.webServer>\n'
@@ -4499,7 +4725,7 @@ class SetupApp(tk.Tk):
                 fh.write(recorder_script(ff, url, root, stream, cam_name, days,
                                          old_ffmpeg=(ffmpeg_major(ff) or 99) < 5))
             with open(vbs, "w", newline="", errors="replace") as fh:
-                fh.write("' Live Walla - records the camera quietly\r\n")
+                fh.write("' NorisVue - records the camera quietly\r\n")
                 fh.write(f'CreateObject("WScript.Shell").Run """{bat}""", 0, False\r\n')
         except OSError as e:
             self.log(f"✖ Could not set up recording: {e}", "bad")
@@ -4733,7 +4959,7 @@ class SetupApp(tk.Tk):
         if self.in_site.get().startswith("+"):
             site_name = self.in_sitename.get().strip() or "Site 1"
             if mode == "push":
-                pub, port, scheme = "stream.norissolutions.com:8080", PUSH_HLS, "https"
+                pub, port, scheme = f"{PUSH_HOST}:8080", PUSH_HLS, "https"
             else:
                 pub, port, scheme = local_ip(), IIS_PORT, "http"
             st, resp = self._api("POST", "/dvrs", {
@@ -4764,7 +4990,7 @@ class SetupApp(tk.Tk):
             self.log(f"✔ Using site “{site_name}”", "ok")
 
             # Keep the recorder's address in step with how we are delivering.
-            want = (("stream.norissolutions.com:8080", PUSH_HLS, "https") if mode == "push"
+            want = ((f"{PUSH_HOST}:8080", PUSH_HLS, "https") if mode == "push"
                     else (local_ip(), IIS_PORT, "http"))
             have = (dvr.get("public_ip"), int(dvr.get("http_port") or 0),
                     dvr.get("site_scheme"))
@@ -4878,7 +5104,7 @@ class SetupApp(tk.Tk):
         vbs = os.path.join(root, f"start_{stream_name}.vbs")
         try:
             with open(vbs, "w", newline="") as fh:
-                fh.write("' Live Walla - runs the camera quietly\r\n")
+                fh.write("' NorisVue - runs the camera quietly\r\n")
                 fh.write(f'CreateObject("WScript.Shell").Run """{bat}""", 0, False\r\n')
         except Exception:
             vbs = None
@@ -4889,8 +5115,8 @@ class SetupApp(tk.Tk):
         try:
             if vbs:
                 subprocess.Popen(["wscript.exe", vbs], creationflags=NO_WINDOW)
-            else:
-                subprocess.Popen(["cmd", "/c", "start", "", bat], shell=True)
+            else:             # still hidden: a console of its own, never shown
+                subprocess.Popen(["cmd", "/c", bat], creationflags=NO_WINDOW)
             where = ("sent to the streaming server" if mode == "push"
                      else "served from this PC")
             self.log(f"✔ Streaming — {where}", "ok")

@@ -1,5 +1,5 @@
 -- ============================================================
---  NORIS CCTV — serve live preview from the VPS (stream.norissolutions.com)
+--  NORIS CCTV — serve live preview from the VPS (stream.norisvue.com)
 --
 --  Problem: the HLS URL was always built from the DVR's public_ip, i.e. the
 --  site's own address. That only works on the local network. From another
@@ -20,7 +20,7 @@ ALTER TABLE dvrs
 
 -- Point an existing site at the VPS (example — adjust the WHERE):
 --   UPDATE dvrs
---   SET stream_host = 'stream.norissolutions.com',
+--   SET stream_host = 'stream.norisvue.com',
 --       stream_port = 8888,
 --       stream_scheme = 'https'
 --   WHERE id = 1;

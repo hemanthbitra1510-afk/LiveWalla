@@ -55,7 +55,7 @@ export default function ResetPassword() {
         <p className="auth-sub">
           {state === 'done'
             ? 'You can now sign in with your new password.'
-            : 'Pick a new password for your Live Walla account.'}
+            : 'Pick a new password for your NorisVue account.'}
         </p>
 
         {state === 'checking' && (

@@ -198,7 +198,7 @@ export default function DvrManagement() {
           <h3 className="form-section">Streaming server (for viewing from anywhere)</h3>
           <p className="hint" style={{ marginTop: -6 }}>
             Optional. If the site pushes its streams to a VPS (e.g.
-            stream.norissolutions.com), enter it here and preview works from any
+            stream.norisvue.com), enter it here and preview works from any
             location. Leave blank to serve from the Public IP above (on-site / same network only).
           </p>
           <div className="form-grid">
@@ -206,7 +206,7 @@ export default function DvrManagement() {
               <label className="form-label">Stream host</label>
               <input className="form-control mono" value={form.stream_host}
                 onChange={(e) => set('stream_host', e.target.value)}
-                placeholder="stream.norissolutions.com" />
+                placeholder="stream.norisvue.com" />
             </div>
             <div className="field">
               <label className="form-label">Stream port</label>

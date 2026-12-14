@@ -164,4 +164,4 @@ Tell the customer:
 - `D:\LiveStreaming\stop_all_cameras.bat` stops everything if ever needed
 - `D:\LiveStreaming\logs\` holds the record if a camera stops working
 - Recordings are in `D:\LiveStreaming\recordings\`, kept for the days chosen,
-  and play back from the Live Walla app's Playback tab
+  and play back from the NorisVue app's Playback tab

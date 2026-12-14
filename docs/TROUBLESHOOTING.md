@@ -82,6 +82,23 @@ D:\LiveStreaming\start_<camera>.bat
 Run it directly rather than through the hidden launcher, so you can read the
 output.
 
+### Cameras stay off after the PC is switched on
+
+Each camera starts at boot from a scheduled task (`NORIS_<camera>`, and
+`NORIS_REC_<camera>` for its recorder) that runs as SYSTEM, before anyone
+signs in. Open NorisVue once with **Run as administrator**: it brings
+these tasks up to date and turns off Windows **Fast Startup**. While Fast
+Startup is on, **Shut down** hibernates the PC instead, so switching it on
+starts nothing until the next **Restart**.
+
+Tasks made by older versions also kept Windows' defaults: no start while
+the PC is on battery (a laptop, or a UPS connected by USB) and a stop after
+3 days. Updated tasks have neither. Check them with:
+
+```
+schtasks /query /tn NORIS_<camera> /v /fo list
+```
+
 ### Wrong password
 
 Passwords are case-sensitive. `Admin.123$` and `admin.123$` are different
@@ -182,7 +199,7 @@ The server has no publisher on that path. In order of likelihood:
 2. **Duplicates** — two publishers on one path, see above
 3. **It never arrives** — test the route out:
    ```
-   curl -v telnet://stream.norissolutions.com:1935
+   curl -v telnet://stream.norisvue.com:1935
    ```
    Connecting means the network path is fine and the fault is in the handshake
    or on the server.
@@ -259,8 +276,8 @@ never stops the live picture, and the reverse.
 ### Playback says "Nothing has been recorded on this PC"
 
 The camera is not recorded, or was set up on a different PC. On the Playback
-tab, set **Record on this PC** to the days wanted and press **Save** (run Live
-Walla as administrator). Within a minute the row should show **● Recording**.
+tab, set **Record on this PC** to the days wanted and press **Save** (run NorisVue
+as administrator). Within a minute the row should show **● Recording**.
 
 ### "Not recording right now"
 
@@ -277,7 +294,7 @@ The recorder is running but no new video has arrived. Read
 
 Lower the days kept on the Playback tab: older files are deleted within ten
 minutes. Whatever the setting, the recorder keeps 5 GB free by deleting the
-oldest recordings first.
+oldest recordings of any camera first, as a DVR overwrites.
 
 ---
 
@@ -313,5 +330,5 @@ type D:\LiveStreaming\logs\<camera>.log       why it is failing
 D:\LiveStreaming\stop_all_cameras.bat         stop everything
 D:\LiveStreaming\check_cameras.bat            report on every camera
 tracert -h 2 8.8.8.8                          local or push?
-curl -v telnet://stream.norissolutions.com:1935   can we reach the server?
+curl -v telnet://stream.norisvue.com:1935   can we reach the server?
 ```

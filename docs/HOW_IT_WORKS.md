@@ -160,8 +160,10 @@ affects what viewers see:
   two CPU threads, so the live stream keeps the rest of the CPU.
 
 Every ten minutes the recorder deletes files older than the days chosen. If
-the disk drops below 5 GB free anyway, it deletes that camera's oldest
-recordings first, so the live stream always has room.
+the disk drops below 5 GB free anyway, it overwrites like a DVR: the oldest
+recordings of any camera on the PC are deleted first, until 5 GB is free
+again. Each camera's newest file is always kept, so recording never stops,
+playback always has the latest footage, and the live stream always has room.
 
 Recordings are video only (no audio), like the live stream. Size depends on the
 camera: roughly 20–90 GB per camera per day on Main, 3–10 GB on Sub.

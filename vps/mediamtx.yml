@@ -1,6 +1,6 @@
 ###############################################################
 #  MediaMTX config for NORIS CCTV remote preview
-#  On the VPS (stream.norissolutions.com). Receives RTSP pushes
+#  On the VPS (stream.norisvue.com). Receives RTSP pushes
 #  from site PCs and serves them as HLS the app can play.
 #
 #  Only the essentials are shown; merge into your existing file.
@@ -21,13 +21,13 @@ hlsSegmentDuration: 1s
 hlsAllowOrigin: "*"          # let the app's origin fetch the playlist
 
 # --- TLS so the https app can load the stream (no mixed content) ---
-# Point these at your cert for stream.norissolutions.com.
+# Point these at your cert for stream.norisvue.com.
 # If you terminate TLS at a reverse proxy (nginx/Caddy) instead,
 # leave hls plain here and let the proxy add https on 8888.
 hlsEncryption: no
 # hlsEncryption: yes
-# hlsServerKey: /etc/letsencrypt/live/stream.norissolutions.com/privkey.pem
-# hlsServerCert: /etc/letsencrypt/live/stream.norissolutions.com/fullchain.pem
+# hlsServerKey: /etc/letsencrypt/live/stream.norisvue.com/privkey.pem
+# hlsServerCert: /etc/letsencrypt/live/stream.norisvue.com/fullchain.pem
 
 # --- paths: accept any stream name the sites push ---
 paths:

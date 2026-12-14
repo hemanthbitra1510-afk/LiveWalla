@@ -38,7 +38,7 @@ the site, because playback isn't pushed to the VPS.
 3. **Set the VPS host.** It's already set in `config.php`:
    ```php
    'stream' => [
-       'host'   => env('STREAM_HOST', 'stream.norissolutions.com'),
+       'host'   => env('STREAM_HOST', 'stream.norisvue.com'),
        'port'   => (int) env('STREAM_PORT', '8888'),
        'scheme' => env('STREAM_SCHEME', 'https'),
    ],
@@ -51,7 +51,7 @@ the site, because playback isn't pushed to the VPS.
 Every camera's live preview URL becomes:
 
 ```
-https://stream.norissolutions.com:8888/<stream_name>/index.m3u8
+https://stream.norisvue.com:8888/<stream_name>/index.m3u8
 ```
 
 reachable from anywhere — no per-recorder setup. Priority per camera:

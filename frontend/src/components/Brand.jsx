@@ -6,7 +6,7 @@ export function Brand({ sub }) {
     <div className="brand">
       <span className="brand-mark" aria-hidden="true"><Icon name="video" size={22} /></span>
       <span className="brand-text">
-        <strong>Live Walla</strong>
+        <strong>NorisVue</strong>
         {sub && <span>{sub}</span>}
       </span>
     </div>

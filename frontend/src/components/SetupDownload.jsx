@@ -4,8 +4,8 @@ import Icon from './Icon'
 // Where the installer lives. Relative by default, so it is served from the
 // same domain as the site — upload the file to the web root (the folder that
 // holds index.html). Override with VITE_SETUP_URL if it is hosted elsewhere.
-export const SETUP_FILE = import.meta.env.VITE_SETUP_URL || '/LiveWalla.exe'
-export const SETUP_NAME = 'LiveWalla.exe'
+export const SETUP_FILE = import.meta.env.VITE_SETUP_URL || '/NorisVue.exe'
+export const SETUP_NAME = 'NorisVue.exe'
 
 /** The three steps, shown wherever the download appears. */
 function Steps() {
@@ -41,7 +41,7 @@ export function DownloadCard({ viewer }) {
             <>
               <h3>Watch on your Windows PC</h3>
               <p className="muted small" style={{ margin: 0 }}>
-                Download the Live Walla app and sign in with this account: every
+                Download the NorisVue app and sign in with this account: every
                 camera you can see here appears in its <strong>Live view</strong>.
                 Windows only.
               </p>

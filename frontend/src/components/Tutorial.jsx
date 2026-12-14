@@ -22,7 +22,7 @@ const DISABLED_KEY = 'noris_tutorial_disabled'   // localStorage — permanent o
 const STEPS = [
   {
     icon: 'sparkles',
-    title: 'Welcome to Live Walla',
+    title: 'Welcome to NorisVue',
     body: (
       <>
         <p style={{ marginTop: 0 }}>
@@ -87,7 +87,7 @@ const STEPS = [
 const VIEWER_STEPS = [
   {
     icon: 'sparkles',
-    title: 'Welcome to Live Walla',
+    title: 'Welcome to NorisVue',
     body: (
       <>
         <p style={{ marginTop: 0 }}>
@@ -112,7 +112,7 @@ const VIEWER_STEPS = [
         </p>
         <p className="muted small" style={{ marginBottom: 0 }}>
           The <strong>Dashboard</strong> shows a quick overview of your sites
-          and cameras. On a Windows PC you can also watch in the Live Walla
+          and cameras. On a Windows PC you can also watch in the NorisVue
           app — download it from the Dashboard. That's it — you're ready to go! 🎉
         </p>
       </>

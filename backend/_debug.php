@@ -1,6 +1,6 @@
 <?php
 // Temporary diagnostic — DELETE after use.
-// Visit: https://cctv.norissolutions.com/backend/_debug.php/dvrs
+// Visit: https://norisvue.com/backend/_debug.php/dvrs
 header('Content-Type: application/json');
 echo json_encode([
     'REQUEST_URI' => $_SERVER['REQUEST_URI'] ?? null,

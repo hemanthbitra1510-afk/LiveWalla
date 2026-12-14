@@ -22,7 +22,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='LiveWalla',
+    name='NorisVue',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -36,5 +36,6 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     version='version_info.txt',
+    uac_admin=True,
     icon=['noris.ico'],
 )

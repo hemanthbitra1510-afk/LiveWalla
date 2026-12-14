@@ -8,7 +8,7 @@ export default defineConfig({
     proxy: {
       // During local dev, forward API calls to the live backend.
       '/backend': {
-        target: 'https://livewalla.norissolutions.com',
+        target: 'https://norisvue.com',
         changeOrigin: true,
         secure: true,
       },

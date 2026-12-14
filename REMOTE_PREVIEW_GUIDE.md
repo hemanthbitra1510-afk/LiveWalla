@@ -1,4 +1,4 @@
-# Remote preview via stream.norissolutions.com
+# Remote preview via stream.norisvue.com
 
 Goal: see live preview from **any location**, not just on the site's own network.
 
@@ -10,7 +10,7 @@ From anywhere else, a phone can't reach a `192.168.x.x` address, so there's no
 preview. That URL is LAN-only by nature.
 
 The fix routes preview through the **VPS**: the site PC pushes each stream up to
-MediaMTX on `stream.norissolutions.com`, and the app plays it from there — which
+MediaMTX on `stream.norisvue.com`, and the app plays it from there — which
 is reachable from anywhere.
 
 ## What changed in the code (all additive — existing setups untouched)
@@ -50,7 +50,7 @@ Replace `src/pages/DvrManagement.jsx`, then `npm run build` and upload `dist/`.
 On the VPS, make sure MediaMTX has (see `vps/mediamtx.yml`):
 - RTSP ingest on **8554**
 - HLS output on **8888** with `hlsAllowOrigin: "*"`
-- **HTTPS on 8888** (cert for stream.norissolutions.com), or a reverse proxy
+- **HTTPS on 8888** (cert for stream.norisvue.com), or a reverse proxy
   adding https in front. This is mandatory — the app is https and a browser
   refuses to load an http stream into an https page.
 
@@ -61,7 +61,7 @@ Run `site-scripts/push_to_vps.bat` (one copy per camera). Edit the top:
 ```
 set STREAM=nspldammaiguda_cam2
 set RTSP=rtsp://admin:Admin.123%%24@192.168.0.12:554/cam/realmonitor?channel=1&subtype=0
-set VPS=stream.norissolutions.com
+set VPS=stream.norisvue.com
 ```
 The `STREAM` name must match the camera's `stream_name` in the app. Run it in
 **CMD, not PowerShell**. This can run alongside your existing IIS relay — IIS
@@ -69,7 +69,7 @@ keeps serving the LAN, the push serves the internet.
 
 ### 6. Point the DVR at the VPS
 In the website, edit the recorder → **Streaming server** section:
-- Stream host: `stream.norissolutions.com`
+- Stream host: `stream.norisvue.com`
 - Stream port: `8888`
 - Scheme: `https`
 
@@ -77,7 +77,7 @@ Save. Every camera under that recorder now previews from the VPS.
 
 Or by SQL:
 ```sql
-UPDATE dvrs SET stream_host='stream.norissolutions.com',
+UPDATE dvrs SET stream_host='stream.norisvue.com',
                 stream_port=8888, stream_scheme='https'
 WHERE id = 1;
 ```
@@ -90,7 +90,7 @@ WHERE id = 1;
    `curl http://localhost:9997/v3/paths/list` — your stream name should show
    `ready: true`.
 2. In a browser on **mobile data** (Wi-Fi off), open:
-   `https://stream.norissolutions.com:8888/nspldammaiguda_cam2/index.m3u8`
+   `https://stream.norisvue.com:8888/nspldammaiguda_cam2/index.m3u8`
    It should download/play.
 3. Open the app from mobile data → Live View → preview should show.
 
@@ -107,7 +107,7 @@ the DVR's Streaming server fields are saved.
 | Stream reached VPS? | MediaMTX path list shows it `ready: true` |
 | HLS reachable? | the `:8888/...m3u8` URL plays in a browser on mobile data |
 | Mixed content? | app is https, so the stream MUST be https — check F12 console |
-| Right URL? | F12 → Network shows `stream.norissolutions.com`, not `192.168.x.x` |
+| Right URL? | F12 → Network shows `stream.norisvue.com`, not `192.168.x.x` |
 | CORS? | MediaMTX `hlsAllowOrigin: "*"` set |
 
 The most common remaining blocker is **HTTPS on 8888**: if the stream is served

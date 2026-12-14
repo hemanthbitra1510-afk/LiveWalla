@@ -1,18 +1,18 @@
 #!/bin/bash
 # =====================================================================
-#  Live Walla - give the stream server (MediaMTX, port 8888) a valid
+#  NorisVue - give the stream server (MediaMTX, port 8888) a valid
 #  HTTPS certificate, and keep it valid from now on.
 #
 #  Why: MediaMTX was still serving the certificate that expired on
 #  5 Oct 2026, so browsers on other devices refused the live video.
 #
 #  How: cPanel (AutoSSL) already renews a certificate for
-#  stream.norissolutions.com automatically. This makes MediaMTX use
+#  stream.norisvue.com automatically. This makes MediaMTX use
 #  that same certificate, and checks every night for a renewed one.
 #
 #  Run once on the server as root:   bash fix_stream_cert.sh
 # =====================================================================
-DOMAIN=stream.norissolutions.com
+DOMAIN=stream.norisvue.com
 
 CFG=$(ls /opt/mediamtx/mediamtx.yml /usr/local/etc/mediamtx.yml \
          /etc/mediamtx/mediamtx.yml /root/mediamtx/mediamtx.yml 2>/dev/null | head -1)
@@ -25,7 +25,7 @@ echo "MediaMTX config: $CFG"
 #        MediaMTX when it has changed. Cron runs it every night.
 cat > "$DIR/update-cert.sh" <<'EOF'
 #!/bin/bash
-DOMAIN=stream.norissolutions.com
+DOMAIN=stream.norisvue.com
 DIR=$(dirname "$(readlink -f "$0")")
 SRC=""
 for f in /var/cpanel/ssl/apache_tls/*/combined; do

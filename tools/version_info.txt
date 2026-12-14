@@ -1,6 +1,6 @@
 # UTF-8
 #
-# PyInstaller version resource for LiveWalla.
+# PyInstaller version resource for NorisVue.
 # Gives the .exe a real publisher/product identity, which reduces
 # antivirus false positives on --onefile builds.
 #
@@ -24,12 +24,12 @@ VSVersionInfo(
           '040904B0',
           [
             StringStruct('CompanyName', 'Noris Solutions Pvt. Ltd.'),
-            StringStruct('FileDescription', 'Live Walla Camera Setup'),
+            StringStruct('FileDescription', 'NorisVue Camera Setup'),
             StringStruct('FileVersion', '1.0.0.0'),
-            StringStruct('InternalName', 'LiveWalla'),
+            StringStruct('InternalName', 'NorisVue'),
             StringStruct('LegalCopyright', '\u00a9 2026 Noris Solutions Pvt. Ltd. All Rights Reserved.'),
-            StringStruct('OriginalFilename', 'LiveWalla.exe'),
-            StringStruct('ProductName', 'Live Walla'),
+            StringStruct('OriginalFilename', 'NorisVue.exe'),
+            StringStruct('ProductName', 'NorisVue'),
             StringStruct('ProductVersion', '1.0.0.0')
           ]
         )
