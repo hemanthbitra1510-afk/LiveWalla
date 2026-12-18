@@ -65,7 +65,7 @@ IIS_SITE     = "NorisCameraLive"
 IIS_PORT     = 8080
 
 # Streaming server, used when a site has no reachable address of its own.
-PUSH_HOST    = "stream.norisvue.com"
+PUSH_HOST    = "norisremote.com"   # MediaMTX on the norisremote.com VPS
 PUSH_RTMP    = 1935      # the PC pushes here
 PUSH_HLS     = 8888      # viewers watch from here (https)
 

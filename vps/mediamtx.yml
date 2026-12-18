@@ -1,15 +1,21 @@
 ###############################################################
 #  MediaMTX config for NORIS CCTV remote preview
-#  On the VPS (stream.norisvue.com). Receives RTSP pushes
-#  from site PCs and serves them as HLS the app can play.
+#  On the VPS (stream.norisvue.com). Receives pushes from
+#  site PCs and serves them as HLS the app can play.
 #
-#  Only the essentials are shown; merge into your existing file.
+#  Settings not listed here keep MediaMTX's defaults.
 ###############################################################
 
-# --- ingest: site PCs push here over RTSP ---
+# --- ingest: site PCs push here (NorisVue uses RTMP) ---
+rtmp: yes
+rtmpAddress: :1935
 rtsp: yes
 rtspAddress: :8554
 protocols: [tcp]
+
+# --- not used by the app; off so they don't take extra ports ---
+webrtc: no
+srt: no
 
 # --- output: browsers/app pull HLS from here ---
 hls: yes

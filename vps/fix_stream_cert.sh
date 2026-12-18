@@ -31,9 +31,12 @@ SRC=""
 for f in /var/cpanel/ssl/apache_tls/*/combined; do
   [ -f "$f" ] || continue
   openssl x509 -noout -checkend 0 -in "$f" >/dev/null 2>&1 || continue
+  # Skip cPanel's temporary self-signed certificate: browsers reject it.
+  [ "$(openssl x509 -noout -issuer -in "$f" | cut -d= -f2-)" = \
+    "$(openssl x509 -noout -subject -in "$f" | cut -d= -f2-)" ] && continue
   openssl x509 -noout -text -in "$f" 2>/dev/null | grep -q "DNS:$DOMAIN\b" && SRC="$f"
 done
-[ -n "$SRC" ] || { echo "!! No valid cPanel certificate found for $DOMAIN"; exit 1; }
+[ -n "$SRC" ] || { echo "!! No valid cPanel certificate found for $DOMAIN (run AutoSSL in cPanel > SSL/TLS Status)"; exit 1; }
 cmp -s "$SRC" "$DIR/stream.pem" && exit 0
 OWNER=$(ps -o user= -C mediamtx | head -1)
 install -m 600 -o "${OWNER:-root}" "$SRC" "$DIR/stream.pem"
