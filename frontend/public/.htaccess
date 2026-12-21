@@ -1,0 +1,20 @@
+# NorisVue website (goes in the web root, beside index.html).
+# Pages such as /playback or /cameras exist only inside the app, so the
+# server must hand index.html to any address that is not a real file.
+# Without this, refreshing a page gives "404 Not Found".
+RewriteEngine On
+
+# Leave the API and the downloads folder alone.
+RewriteRule ^(backend|downloads)(/|$) - [L]
+
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.html [L]
+
+# Always fetch a fresh index.html, so a new upload shows at once
+# (the files in assets/ have new names on every build).
+<IfModule mod_headers.c>
+    <Files "index.html">
+        Header set Cache-Control "no-cache"
+    </Files>
+</IfModule>
