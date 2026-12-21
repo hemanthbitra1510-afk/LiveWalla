@@ -43,6 +43,8 @@ return static function (array $cfg): array {
         ['POST',   '/playback/start', fn () => (new PlaybackController($cfg))->start()],
         ['GET',    '/playback/jobs',  fn () => (new PlaybackController($cfg))->jobs()],
         ['POST',   '/playback/stop',  fn () => (new PlaybackController($cfg))->stop()],
+        ['GET',    '/playback/recordings', fn () => (new PlaybackController($cfg))->recordings()],
+        ['POST',   '/playback/recordings', fn () => (new PlaybackController($cfg))->report()],
 
         ['GET',    '/users',         fn () => (new UserController($cfg))->index()],
         ['POST',   '/users',         fn () => (new UserController($cfg))->store()],

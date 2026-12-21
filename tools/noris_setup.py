@@ -150,9 +150,14 @@ HIK_PLAYBACK_UTC = False
 # time they start, which is all playback needs to find a moment.
 #
 #   <SAVE TO>\recordings\<stream>\2026-12-02_10-20-00.mkv   one per 10 minutes
+#   <SAVE TO>\recordings\<stream>\index.csv                 what is kept, and when
 #   <SAVE TO>\record_<stream>.bat                           the recorder
 #
-# Recordings older than the days chosen are deleted every few minutes. If the
+# Exactly the days chosen are kept, as a rolling window: with 1 day, a camera
+# added at 9 pm keeps everything until 9 pm the next day, and from then on
+# each file is deleted as soon as all of it is more than a day old, so its
+# oldest footage goes first, 10 minutes at a time. index.csv lists every file
+# kept, with when it starts and ends, rewritten after each clean-up. If the
 # disk still runs low, the oldest recordings of any camera on this PC go
 # first, as a DVR overwrites its oldest footage: recording never stops for
 # want of space, playback always has the latest, and the live stream (which
@@ -161,7 +166,9 @@ REC_DIR         = "recordings"
 REC_KEEP_DAYS   = (0, 1, 2, 3, 7, 15, 30)   # choices offered; 0 = not recorded
 REC_DEFAULT     = 1
 REC_SEGMENT_S   = 600     # a new file every 10 minutes, on the clock
-REC_CLEAN_S     = 600     # how often old recordings are cleared out
+REC_CLEAN_S     = 60      # how often old recordings are cleared out
+REC_INDEX       = "index.csv"               # in each camera's recordings folder
+REC_SCRIPT_MARK = "rem NorisVue recorder v2"   # in recorder scripts written so
 REC_MIN_FREE_GB = 5       # below this free space, delete the oldest first
 REC_LAG_S       = 30      # the newest seconds may not be on disk yet
 REC_ACTIVE_S    = 90      # a file written this recently means "recording"
@@ -825,12 +832,14 @@ def recorder_script(ffmpeg, url, root, stream, cam_name, days, old_ffmpeg=False)
     """The text of record_<stream>.bat.
 
     Two loops in one script: ffmpeg copying the camera into 10-minute files
-    (restarted if it stops), and a clean-up every few minutes that deletes
-    this camera's recordings older than `days` and then, while the disk is
-    low, the oldest recordings of every camera on this PC, oldest first, as a
-    DVR overwrites. Each camera's newest file is never deleted: it may be the
-    one being written. The clean-up reads KEEP_DAYS and REC from the
-    environment, so neither needs quoting for PowerShell.
+    (restarted if it stops), and a clean-up every minute that deletes each of
+    this camera's recordings once all of it is older than `days` (its last
+    write, where it ends, is), then, while the disk is low, the oldest
+    recordings of every camera on this PC, oldest first, as a DVR overwrites,
+    and last writes index.csv. Each camera's newest file is never deleted for
+    space: it may be the one being written. The clean-up reads KEEP_DAYS and
+    REC from the environment, so neither needs quoting for PowerShell. It
+    goes inside "…" on a .bat line, so it holds no double quote and no "%".
     """
     folder = rec_folder(root, stream)
     logs = os.path.join(root, "logs")
@@ -860,15 +869,34 @@ def recorder_script(ffmpeg, url, root, stream, cam_name, days, old_ffmpeg=False)
              "while ($i -lt $f.Count -and "
              f"(New-Object IO.DriveInfo $d).AvailableFreeSpace -lt {REC_MIN_FREE_GB}GB) "
              "{ Remove-Item -LiteralPath $f[$i].FullName -Force "
-             "-ErrorAction SilentlyContinue; $i++ }")
+             "-ErrorAction SilentlyContinue; $i++ }; ")
+    # index.csv: a line per file kept, oldest first - when it starts (from its
+    # name) and ends (its last write), this PC's time, its length in seconds,
+    # its size and its name. Written beside it and then moved over it, so a
+    # reader never finds half a list.
+    clean += ("$rows = @(foreach ($x in @(Get-ChildItem -LiteralPath $d -Filter *.mkv "
+              "| Sort-Object Name)) { "
+              "try { $s = [datetime]::ParseExact($x.BaseName, 'yyyy-MM-dd_HH-mm-ss', $null) } "
+              "catch { continue }; "
+              "$e = $x.LastWriteTime; if ($e -lt $s) { $e = $s }; "
+              "'{0:yyyy-MM-dd HH:mm:ss},{1:yyyy-MM-dd HH:mm:ss},{2},{3},{4}' -f "
+              "$s, $e, [math]::Round(($e - $s).TotalSeconds), $x.Length, $x.Name }); "
+              f"$t = Join-Path $d '{REC_INDEX}.tmp'; "
+              "@('start,end,seconds,bytes,file') + $rows | "
+              "Set-Content -LiteralPath $t -Encoding ASCII; "
+              f"Move-Item -LiteralPath $t -Destination (Join-Path $d '{REC_INDEX}') -Force")
     lines = [
         "@echo off",
         f"rem NorisVue - records {name} on this PC, for playback.",
         "rem It runs apart from the live stream and never touches it.",
-        "rem Recordings older than KEEP_DAYS days are deleted. Change it in",
-        "rem NorisVue (Playback tab), or here and restart this script.",
+        "rem Keeps exactly KEEP_DAYS days: each 10-minute file is deleted as",
+        "rem soon as all of it is older than that, checked every minute.",
+        f"rem {REC_INDEX}, beside the recordings, lists every file kept, with",
+        "rem when it starts and ends. Change KEEP_DAYS in NorisVue (Playback tab),",
+        "rem or here and restart this script.",
         "rem When the disk runs low, the oldest recordings of any camera on",
         "rem this PC are deleted first, so recording never stops.",
+        REC_SCRIPT_MARK,
         f'set "KEEP_DAYS={days}"',
         f'set "REC={pct(folder)}"',
         'if "%~1"=="cleanup" goto cleanup',
@@ -903,6 +931,282 @@ def stop_recorder(stream):
           "ForEach-Object { taskkill /PID $_.ProcessId /T /F 2>&1 | Out-Null }")
     run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], timeout=60)
     time.sleep(1)                             # let go of the file being written
+
+
+# ======================================================= website playback
+# The website's Playback page cannot reach this PC, so it leaves a request:
+# POST /playback/start queues a job naming the camera's stream with "_pb"
+# added, the moment wanted and for how long, and the player starts waiting on
+# that "_pb" address. While NorisVue is open and signed in, PlaybackRelay
+# asks GET /playback/jobs for new requests every few seconds and, for each,
+# starts an ffmpeg that plays that moment in real time and sends it where the
+# camera's live stream goes, under the "_pb" name.
+#
+# The footage comes from this PC's recordings when they cover the moment,
+# else from the recorder's own disk, as the Playback tab does. It is encoded
+# like the live stream (720p H.264, which every browser plays whatever the
+# camera sends) on at most PB_THREADS threads, so live never starves. Each
+# request plays for as long as it asks (5 minutes from the website); asking
+# again for the same camera, at another moment, replaces it.
+RELAY_POLL_S = 2      # how often to ask the website for new requests
+RELAY_MAX    = 4      # most website playbacks at once; the oldest ends first
+# And so the website's Playback page can show what can be played, the relay
+# tells it every RELAY_REPORT_S which times this PC holds for each camera:
+# POST /playback/recordings, as spans of unbroken recording on this PC's clock.
+RELAY_REPORT_S = 60
+REC_SPAN_GAP_S = 15   # files closer than this make one unbroken span
+RELAY_VIDEO  = ["-vf", "scale=-2:720",                 # as the live stream
+                "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+                "-bf", "0", "-b:v", "2000k", "-maxrate", "2000k", "-bufsize", "4000k",
+                "-g", "50", "-keyint_min", "50", "-sc_threshold", "0"]
+
+
+def recording_spans(files):
+    """files, from list_recordings, as spans of unbroken recording,
+    [[start, end], ...], oldest first: a file that starts where the last
+    ended, give or take REC_SPAN_GAP_S, carries its span on."""
+    spans = []
+    for start, end, _path, _size in files:
+        if spans and (start - spans[-1][1]).total_seconds() <= REC_SPAN_GAP_S:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    return spans
+
+
+class PlaybackRelay:
+    """Plays the website's playback requests from this PC, and tells the
+    website what this PC has recorded. The window calls start() once signed
+    in and stop() when signing out or closing; the work runs on threads of
+    its own."""
+
+    def __init__(self, app):
+        self.app = app
+        self.procs = {}               # "_pb" stream name -> (Popen, log file)
+        self.lock = threading.Lock()
+        self.ev = threading.Event()   # set: the current thread should end
+        self.thread = None
+
+    def start(self):
+        if self.thread and self.thread.is_alive() and not self.ev.is_set():
+            return
+        self.ev = threading.Event()   # its own, so an ending thread stays ended
+        self.thread = threading.Thread(target=self._loop, args=(self.ev,), daemon=True)
+        self.thread.start()
+        threading.Thread(target=self._report_loop, args=(self.ev,), daemon=True).start()
+
+    def stop(self):
+        """Stop taking requests and end every playback this PC is sending."""
+        self.ev.set()
+        with self.lock:
+            for name in list(self.procs):
+                self._end(name)
+
+    # ---------- the thread
+    def _loop(self, ev):
+        ff, old_ff, said = None, False, set()
+        while not ev.wait(RELAY_POLL_S):
+            self._reap()
+            if not self.app.token:
+                continue
+            if ff is None:
+                ff = self.app.ffmpeg or find_ffmpeg()
+                if ff is None:
+                    if "ffmpeg" not in said:
+                        said.add("ffmpeg")
+                        self.app.log("… Website playback needs ffmpeg: install it on "
+                                     "the “Add camera” tab", "warn")
+                    continue
+                old_ff = (ffmpeg_major(ff) or 99) < 5
+            st, resp = self.app._api("GET", "/playback/jobs", timeout=15)
+            if st != 200:
+                if st not in said:            # say each kind of failure once
+                    said.add(st)
+                    why = resp.get("message") or f"error {st}"
+                    self.app.log(f"… Website playback requests could not be read: {why}",
+                                 "warn")
+                ev.wait(30 if st else 10)
+                continue
+            for job in resp.get("data") or []:
+                if ev.is_set():
+                    break
+                try:
+                    self._serve(job, ff, old_ff)
+                except Exception as e:        # one bad request must not end the relay
+                    self.app.log(f"… Website playback failed: {e}", "warn")
+
+    def _report_loop(self, ev):
+        """Every RELAY_REPORT_S, tell the website which times this PC holds
+        for each of its cameras, for the Playback page's timeline."""
+        said, wait = set(), 5                 # the first report soon after signing in
+        while not ev.wait(wait):
+            wait = RELAY_REPORT_S
+            if not self.app.token:
+                continue
+            try:
+                cams = self._recorded()
+            except Exception as e:            # a folder being changed meanwhile
+                cams = []
+                if "read" not in said:
+                    said.add("read")
+                    self.app.log(f"… Could not read this PC's recordings: {e}", "warn")
+            if not cams:
+                continue
+            st, resp = self.app._api("POST", "/playback/recordings",
+                                     {"cameras": cams}, timeout=20)
+            if st == 200:
+                gone = set((resp.get("data") or {}).get("unknown") or []) - said
+                if gone:                      # named once: they are not on the website
+                    said |= gone
+                    self.app.log("… Recorded here but not a camera on the website: "
+                                 + ", ".join(sorted(gone)), "warn")
+            elif st not in said:              # say each kind of failure once
+                said.add(st)
+                why = resp.get("message") or f"error {st}"
+                self.app.log(f"… The website could not be told what is recorded: {why}",
+                             "warn")
+
+    def _recorded(self):
+        """This PC's cameras, as POST /playback/recordings takes them."""
+        root, f, now = self._root(), "%Y-%m-%d %H:%M:%S", datetime.now()
+        out = []
+        for cam in find_local_cameras(root):
+            files = list_recordings(rec_folder(root, cam["stream"]))
+            newest = files[-1][1] if files else None
+            out.append({
+                "stream": cam["stream"],
+                "keep_days": read_keep_days(root, cam["stream"]),
+                "spans": [[s.strftime(f), e.strftime(f)] for s, e in recording_spans(files)],
+                "files": len(files),
+                "bytes": sum(n for *_x, n in files),
+                "recording": newest is not None
+                             and (now - newest).total_seconds() < REC_ACTIVE_S,
+            })
+        return out
+
+    def _root(self):
+        try:
+            return self.app._save_root()
+        except Exception:                     # the window is between screens
+            return DEFAULT_ROOT
+
+    def _serve(self, job, ff, old_ff):
+        """Start playing one request from GET /playback/jobs."""
+        name = re.sub(r"[^A-Za-z0-9_\-]", "", str(job.get("stream_name") or ""))
+        if not name.endswith("_pb"):
+            return
+        root = self._root()
+        cam = next((c for c in find_local_cameras(root)
+                    if c["stream"].lower() == name[:-3].lower()), None)
+        if cam is None:
+            self.app.log(f"… Website playback asked for {name[:-3]}, "
+                         "which is not a camera on this PC", "warn")
+            return
+        try:
+            when = datetime.strptime(str(job.get("start_at"))[:19], "%Y-%m-%d %H:%M:%S")
+            dur = max(30, min(3600, int(job.get("duration") or 300)))
+        except (TypeError, ValueError):
+            return
+        src, frm = self._source(root, cam, when, dur, job.get("rtsp_url"), old_ff)
+        if src is None:
+            self.app.log(f"… Website playback: nothing recorded for {cam['name']} "
+                         f"at {when:%d %b %Y, %H:%M:%S}", "warn")
+            return
+        out = self._output(root, cam["stream"], name)
+        cmd = [ff, "-hide_banner", "-nostats", "-loglevel", "warning", *src,
+               "-t", str(dur), "-map", "0:v:0", *RELAY_VIDEO,
+               "-threads", str(PB_THREADS), "-an", *out]
+        logs = os.path.join(root, "logs")
+        os.makedirs(logs, exist_ok=True)
+        with self.lock:
+            self._end(name)                   # the same camera, another moment
+            while len(self.procs) >= RELAY_MAX:
+                self._end(next(iter(self.procs)))
+            fh = open(os.path.join(logs, f"{name}.log"), "w", errors="replace")
+            try:
+                p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=fh,
+                                     creationflags=NO_WINDOW)
+            except OSError:
+                fh.close()
+                raise
+            self.procs[name] = (p, fh)
+        self.app.log(f"▶ Website playback: {cam['name']} from "
+                     f"{when:%d %b %Y, %H:%M:%S}, from {frm}", "ok")
+
+    def _source(self, root, cam, when, dur, job_url, old_ff):
+        """ffmpeg's input arguments for `dur` seconds from `when`, and where
+        the footage comes from; (None, "") if there is none."""
+        files = list_recordings(rec_folder(root, cam["stream"]))
+        at = min(when, datetime.now() - timedelta(seconds=REC_LAG_S))   # not on disk yet
+        pick = pick_recording(files, at)
+        if pick is None or files[pick[0]][0] > at:
+            # This PC did not record that moment: ask the recorder.
+            url = playback_url(cam["url"], when, when + timedelta(seconds=dur)) or job_url
+            if url:
+                return (["-re", "-rtsp_transport", "tcp",
+                         "-stimeout" if old_ff else "-timeout", "15000000",
+                         "-fflags", "+genpts", "-i", url], "the recorder")
+            if pick is None:
+                return None, ""
+            # No recorder to ask: the next thing this PC recorded.
+        i, offset = pick
+        # The recordings from that moment on, played one after another.
+        lines = ["ffconcat version 1.0"]
+        for n, (start, _end, path, _size) in enumerate(files[i:]):
+            if n and start > at + timedelta(seconds=dur):
+                break
+            lines.append("file '" + path.replace("\\", "/").replace("'", "'\\''") + "'")
+            if n == 0 and offset > 0:
+                lines.append(f"inpoint {offset:.3f}")
+        lst = os.path.join(tempfile.gettempdir(), f"norisvue_{cam['stream']}_pb.ffconcat")
+        with open(lst, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        return ["-re", "-f", "concat", "-safe", "0", "-i", lst], "this PC's recordings"
+
+    def _output(self, root, stream, name):
+        """Where the playback goes: the server the camera's live stream is
+        pushed to or, for a camera this PC serves itself, a folder beside
+        its live one."""
+        try:
+            with open(os.path.join(root, f"start_{stream}.bat"), errors="replace") as fh:
+                m = re.search(r"rtmp://([^/\s\"]+)/", fh.read())
+        except OSError:
+            m = None
+        if m:
+            return ["-f", "flv", f"rtmp://{m.group(1)}/{name}"]
+        folder = os.path.join(root, name)
+        os.makedirs(folder, exist_ok=True)
+        for fn in os.listdir(folder):         # never show the last playback's end
+            if fn.lower().endswith((".ts", ".m3u8")):
+                try:
+                    os.remove(os.path.join(folder, fn))
+                except OSError:
+                    pass
+        return ["-f", "hls", "-hls_time", "2", "-hls_list_size", "10",
+                "-hls_delete_threshold", "6",
+                "-hls_flags", "delete_segments+omit_endlist+independent_segments",
+                os.path.join(folder, "index.m3u8")]
+
+    # ---------- the ffmpegs (call with self.lock held)
+    def _end(self, name):
+        p, fh = self.procs.pop(name, (None, None))
+        if p is None:
+            return
+        try:
+            p.kill()
+            p.wait(timeout=5)
+        except Exception:
+            pass
+        fh.close()
+
+    def _reap(self):
+        """Forget playbacks that have finished."""
+        with self.lock:
+            for name, (p, fh) in list(self.procs.items()):
+                if p.poll() is not None:
+                    del self.procs[name]
+                    fh.close()
 
 
 # ================================================================ motion
@@ -2263,6 +2567,7 @@ class SetupApp(tk.Tk):
         self.ffmpeg = None
         self.codec = None
         self.busy = False
+        self.relay = PlaybackRelay(self)   # the website's playback, while signed in
         self.log_q = queue.Queue()
         self.logbox = None
         self.status_lbl = None
@@ -2322,6 +2627,7 @@ class SetupApp(tk.Tk):
         self._pb_kill()
 
     def _on_close(self):
+        self.relay.stop()
         self.stop_all_video()
         self.destroy()
 
@@ -2863,6 +3169,7 @@ class SetupApp(tk.Tk):
                 self.user = data.get("user") or {}
                 st2, r2 = self._api("GET", "/dvrs")
                 self.dvrs = (r2.get("data") or []) if st2 == 200 else []
+                self.relay.start()
                 self.after(0, lambda: self._switch(self.screen_main))
             else:
                 msg = resp.get("message") or "Sign in failed"
@@ -2929,7 +3236,9 @@ class SetupApp(tk.Tk):
 
         self._toggle_site()
         self._load_sites()
-        threading.Thread(target=lambda: (self._check_env(), self.repair_autostart()),
+        root = self._save_root()              # read here: Tk is not for threads
+        threading.Thread(target=lambda: (self._check_env(), self.repair_autostart(),
+                                         self.upgrade_recorders(root)),
                          daemon=True).start()
         # A viewer can only watch, so open straight on Live view.
         if self._is_viewer():
@@ -2950,6 +3259,7 @@ class SetupApp(tk.Tk):
                 f"{len(self.added)} camera(s) were added in this session.\n\n"
                 "They keep streaming after you sign out. Sign out now?"):
             return
+        self.relay.stop()
         rt, self.refresh_tok = self.refresh_tok, None
         if rt:                                # end the session on the website too
             threading.Thread(target=api, args=("POST", "/logout", {"refresh_token": rt}),
@@ -4740,6 +5050,41 @@ class SetupApp(tk.Tk):
         self.log(f"✔ Recording on this PC, keeping {keep_label(days)}", "ok")
         self.log(f"   {folder}", "dim")
         return True
+
+    def upgrade_recorders(self, root):
+        """Rewrite the recorders an older NorisVue wrote in `root`, keeping
+        each camera's address and days, so every camera keeps exactly its days
+        and lists its recordings in index.csv. Each such recorder restarts
+        once, for a few seconds; what it recorded stays, and the live stream
+        is not touched. Needs administrator rights: they run as SYSTEM."""
+        if not is_admin():
+            return
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            return
+        for fn in names:
+            m = re.fullmatch(r"record_(.+)\.bat", fn, re.I)
+            if not m:
+                continue
+            try:
+                with open(os.path.join(root, fn), errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            if REC_SCRIPT_MARK in text:
+                continue                      # already up to date
+            days = re.search(r'^set "KEEP_DAYS=(\d+)"', text, re.M)
+            url = re.search(r'-i\s+"(rtsp://[^"]+)"', text)
+            if not days or not int(days.group(1)) or not url:
+                continue                      # not one of ours, or not recording
+            title = re.search(r"^title\s+NORIS REC\s+-\s+(.+?)\s*$", text, re.M)
+            stream = m.group(1)
+            name = title.group(1) if title else stream
+            self.log(f"Updating how {name} keeps its recordings…", "dim")
+            self.start_recording(root, stream, name,
+                                 url.group(1).replace("%%", "%"),   # undo .bat escaping
+                                 int(days.group(1)))
 
     def stop_recording(self, root, stream, delete_files=False):
         """Stop recording a camera. What it recorded stays unless delete_files."""

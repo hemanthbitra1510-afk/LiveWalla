@@ -194,6 +194,27 @@ CREATE TABLE IF NOT EXISTS playback_jobs (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------
+--  camera_recordings - what each site PC has recorded, per camera,
+--  reported by NorisVue every minute for the Playback timeline.
+--  spans/oldest_at/newest_at: the site PC's clock. reported_at: this
+--  database's clock.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS camera_recordings (
+    camera_id    BIGINT UNSIGNED NOT NULL,
+    company_id   BIGINT UNSIGNED NOT NULL,
+    keep_days    INT UNSIGNED    NOT NULL DEFAULT 0,
+    oldest_at    DATETIME        NULL DEFAULT NULL,
+    newest_at    DATETIME        NULL DEFAULT NULL,
+    spans        MEDIUMTEXT      NULL,
+    files        INT UNSIGNED    NOT NULL DEFAULT 0,
+    bytes        BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    recording    TINYINT(1)      NOT NULL DEFAULT 0,
+    reported_at  DATETIME        NOT NULL,
+    PRIMARY KEY (camera_id),
+    KEY idx_recordings_company (company_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------------------------------------------------------------------
 --  event_logs - audit trail
 --  (entity/ip and entity_type/ip_address: the two loggers in the code)
 -- ---------------------------------------------------------------------
@@ -285,6 +306,6 @@ END//
 DELIMITER ;
 
 -- =====================================================================
---  Done. 11 tables. Open the website and use "Create account" to make
+--  Done. 12 tables. Open the website and use "Create account" to make
 --  the first owner account.
 -- =====================================================================

@@ -7,25 +7,23 @@ import { PageHead } from '../components/Brand'
 import Icon from '../components/Icon'
 
 /* =====================================================================
-   Playback — footage straight from the recorder, nothing stored.
+   Playback — footage recorded on the site PC.
 
-   Same pipeline as live view, only the recorder's stream is time-seeked:
-   backend builds the playback RTSP URL, the on-site relay serves it as
-   rolling HLS (segments deleted as they play), and this page plays it.
+   NorisVue on the site PC records each camera to its own disk, keeping the
+   days chosen (1 day = a rolling 24 hours), and every minute tells the
+   backend which times it holds (GET /playback/recordings). The timeline
+   shades those times.
 
-   Works on recorders that support RTSP playback-by-time (Dahua, Hikvision,
-   CP Plus, Uniview). A recorder that ignores the time will play live —
-   that's a firmware limit.
+   Picking a time queues a request; NorisVue plays that moment from its
+   recordings (or, for a moment it does not hold, from the recorder) and
+   sends it out as HLS under the camera's "_pb" name, which this page plays.
+   Times are the site PC's clock, as written: never shifted by time zone.
    ===================================================================== */
 
 const pad = (n) => String(n).padStart(2, '0')
 const todayStr = () => {
   const d = new Date()
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-const nowHm = () => {
-  const d = new Date()
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 /** Date → ['YYYY-MM-DD', 'HH:MM:SS'] in local time. */
@@ -44,9 +42,42 @@ const secsOf = (time) => {
   return hh * 3600 + mm * 60 + ss
 }
 const hms = (secs) => `${pad(Math.floor(secs / 3600))}:${pad(Math.floor(secs / 60) % 60)}:${pad(secs % 60)}`
-const secsNow = () => { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() }
 const longDate = (d) => d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
 const stamp = (d) => `${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} · ${d.toLocaleTimeString('en-GB', { hour12: false })}`
+
+/* What the site PC has recorded comes as 'YYYY-MM-DD HH:MM:SS' on its own
+   clock. Written that way, comparing two as text compares them in time. */
+const atOf = (date, time) => `${date} ${time.length === 5 ? `${time}:00` : time}`
+
+/* Footage can be played once it is 5 minutes old. A clip runs 5 minutes from
+   the moment chosen, so all of it is then already on the site PC's disk: the
+   picture never catches up with the recording, and never stalls waiting for
+   it. A camera added at 9:00 pm can be played from 9:05 pm. */
+const READY_SECS = 5 * 60
+const readyLimit = () => new Date(Date.now() - READY_SECS * 1000)   // the newest moment that can be played
+const hhmm = (d) => d.toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit' })
+const fromAt = (at) => fromParts(at.slice(0, 10), at.slice(11))
+/** The part of a recorded span on `date`, as [from, to] seconds into the day; null if none. */
+const spanOnDate = ([a, z], date) => {
+  if (z.slice(0, 10) < date || a.slice(0, 10) > date) return null
+  return [a.slice(0, 10) < date ? 0 : secsOf(a.slice(11)),
+          z.slice(0, 10) > date ? 86400 : secsOf(z.slice(11))]
+}
+const isRecorded = (spans, at) => spans.some(([a, z]) => a <= at && at < z)
+const keepLabel = (days) => (days ? `${days} day${days === 1 ? '' : 's'}` : 'not recorded')
+const agoLabel = (s) => (s < 90 ? 'just now'
+  : s < 5400 ? `${Math.round(s / 60)} min ago`
+  : s < 172800 ? `${Math.round(s / 3600)} h ago`
+  : `${Math.round(s / 86400)} days ago`)
+
+/** The site PC's state for one camera, as a badge: [class, text], or null if unknown. */
+const pcBadge = (info) => {
+  if (!info) return ['badge-off', 'Not reported']
+  if (!info.online) return ['badge-bad', `Offline · ${agoLabel(info.reported_ago_s)}`]
+  if (info.recording) return ['badge-ok', 'Recording']
+  if (info.keep_days) return ['badge-warn', 'Not recording']
+  return ['badge-off', 'Not recorded']
+}
 
 const QUICK = [
   { label: '15 min ago', secs: 15 * 60 },
@@ -62,17 +93,24 @@ const JUMPS = [
 ]
 const HOURS = [0, 3, 6, 9, 12, 15, 18, 21, 24]
 
-/** 24-hour strip: drag or click to choose the time of day. */
-function Timeline({ date, time, onPick }) {
-  const isToday = date === todayStr()
-  const limit = isToday ? secsNow() : 86399          // no footage from the future
+/** 24-hour strip: drag or click to choose the time of day. `spans`, when
+ *  known, are the recorded parts of the day, as [from, to] seconds. */
+function Timeline({ date, time, onPick, spans }) {
+  // Nothing from the last 5 minutes (still being recorded), nor the future.
+  const [readyDate, readyTime] = toParts(readyLimit())
+  const notReady = date >= readyDate                 // part of this day can't be played yet
+  const limit = date > readyDate ? 0 : date === readyDate ? secsOf(readyTime) : 86399
   const pos = (Math.min(secsOf(time), 86399) / 86400) * 100
   const now = (limit / 86400) * 100
 
   return (
     <div className="tl">
       <div className="tl-track" style={{ '--pos': `${pos}%`, '--now': `${now}%` }}>
-        {isToday && <div className="tl-future" />}
+        {spans?.map(([a, z]) => (
+          <div key={a} className="tl-rec"
+            style={{ left: `${(a / 86400) * 100}%`, width: `${Math.max(((z - a) / 86400) * 100, 0.2)}%` }} />
+        ))}
+        {notReady && <div className="tl-future" title="Not ready for playback yet" />}
         <input type="range" min={0} max={86399} step={60} value={Math.min(secsOf(time), 86399)}
           aria-label="Time of day" aria-valuetext={time}
           onChange={(e) => onPick(Math.min(+e.target.value, limit))} />
@@ -86,10 +124,19 @@ function Timeline({ date, time, onPick }) {
   )
 }
 
-/* On-demand HLS player (recorded video — not pinned to the live edge). */
-function PlaybackPlayer({ src }) {
+// How long the player waits for the site PC to start sending: it checks for
+// requests every 2 s, then needs a moment to open the recordings.
+const WAIT_MS = 1500
+const WAIT_TRIES = 30                     // 45 s in all
+
+/* On-demand HLS player (recorded video — not pinned to the live edge).
+   onTime(seconds) says how far into the clip the picture is, as it plays,
+   pauses or is dragged. */
+function PlaybackPlayer({ src, onTime }) {
   const videoRef = useRef(null)
   const hlsRef = useRef(null)
+  const onTimeRef = useRef(onTime)
+  onTimeRef.current = onTime
   const [state, setState] = useState('loading')
 
   useEffect(() => {
@@ -98,9 +145,25 @@ function PlaybackPlayer({ src }) {
     let dead = false
     setState('loading')
 
+    // The player's timeline starts with the clip: its first position is the
+    // moment asked for. Taken once, from where the clip can be played from.
+    let base = null
+    const tick = () => {
+      if (base === null) {
+        if (!video.seekable.length) return
+        base = video.seekable.start(0)
+      }
+      onTimeRef.current?.(Math.max(0, video.currentTime - base))
+    }
+    video.addEventListener('timeupdate', tick)
+    video.addEventListener('seeked', tick)
+    let tries = 0
+    let retry = null
+
     if (Hls.isSupported()) {
       const hls = new Hls({
         lowLatencyMode: false,
+        startPosition: 0,                 // from the moment asked for, not near the end
         maxBufferLength: 30,
         fragLoadingMaxRetry: 6,
         manifestLoadingMaxRetry: 8,
@@ -115,8 +178,15 @@ function PlaybackPlayer({ src }) {
         video.play().then(() => setState('playing')).catch(() => setState('playing'))
       })
       hls.on(Hls.Events.ERROR, (_e, data) => {
-        if (!data.fatal) return
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError()
+        if (!data.fatal || dead) return
+        // Until the site PC starts sending, the streaming server answers 404,
+        // which hls.js does not ask again for: keep asking, for a while.
+        const noPlaylistYet = [Hls.ErrorDetails.MANIFEST_LOAD_ERROR,
+          Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT, Hls.ErrorDetails.MANIFEST_PARSING_ERROR].includes(data.details)
+        if (noPlaylistYet) {
+          if (++tries > WAIT_TRIES) { setState('error'); return }
+          retry = setTimeout(() => { if (!dead) hls.loadSource(src) }, WAIT_MS)
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError()
         else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad()
         else setState('error')
       })
@@ -129,7 +199,13 @@ function PlaybackPlayer({ src }) {
       setState('error')
     }
 
-    return () => { dead = true; hlsRef.current?.destroy(); hlsRef.current = null }
+    return () => {
+      dead = true
+      clearTimeout(retry)
+      video.removeEventListener('timeupdate', tick)
+      video.removeEventListener('seeked', tick)
+      hlsRef.current?.destroy(); hlsRef.current = null
+    }
   }, [src])
 
   return (
@@ -141,7 +217,7 @@ function PlaybackPlayer({ src }) {
       {state === 'error' && (
         <div className="tile-msg">
           <div>Footage unavailable</div>
-          <div className="small">The recorder may not support playback by time, or the site relay isn't running.</div>
+          <div className="small">The site PC may be off, or NorisVue is not open and signed in on it.</div>
         </div>
       )}
     </div>
@@ -155,8 +231,14 @@ export default function Playback() {
   const [loading, setLoading] = useState(true)
 
   const [cameraId, setCameraId] = useState('')
-  const [date, setDate] = useState(todayStr())
-  const [time, setTime] = useState(nowHm())
+  const [date, setDate] = useState(() => toParts(readyLimit())[0])
+  const [time, setTime] = useState(() => toParts(readyLimit())[1])
+  // Re-draw now and then, so what can be played moves on with the clock.
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 15000)
+    return () => clearInterval(t)
+  }, [])
 
   const [src, setSrc] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -164,6 +246,24 @@ export default function Playback() {
   const [playing, setPlaying] = useState(null)    // { name, at } of the clip on screen
   const lastStream = useRef(null)
   const reqId = useRef(0)                         // ignores answers to superseded requests
+  const clip = useRef(null)                       // the clip on screen, for the clock
+  const shownSec = useRef(-1)                     // the second of it the clock shows
+  // What each camera's site PC has recorded, by camera id; null until known,
+  // and for ever on a backend that does not report it (the page then works
+  // as it did, without the shading).
+  const [rec, setRec] = useState(null)
+
+  useEffect(() => {
+    let dead = false
+    const load = () => api.get('/playback/recordings')
+      .then(({ data }) => {
+        if (!dead) setRec(Object.fromEntries((data.data || []).map((r) => [String(r.camera_id), r])))
+      })
+      .catch(() => {})
+    load()
+    const timer = setInterval(load, 60000)       // the PCs report every minute
+    return () => { dead = true; clearInterval(timer) }
+  }, [])
 
   useEffect(() => {
     api.get('/live')
@@ -190,14 +290,50 @@ export default function Playback() {
   useEffect(() => () => stopCurrent(), [])
 
   /** Takes the clip off screen; any request still in flight is ignored. */
-  const clearClip = () => { reqId.current += 1; setSrc(null); setWaiting(false) }
+  const clearClip = () => { reqId.current += 1; clip.current = null; setSrc(null); setWaiting(false) }
+
+  /** While footage plays, the date and time follow the picture: the
+   *  on-screen stamp, the clock above the timeline, its marker, and the
+   *  Date and Time boxes, so the skip buttons and “View footage” carry on
+   *  from what is on screen. */
+  const followClip = (secs) => {
+    const c = clip.current
+    if (!c) return
+    const s = Math.floor(secs)
+    if (s === shownSec.current) return
+    shownSec.current = s
+    const [d, t] = toParts(new Date(c.at.getTime() + s * 1000))
+    setDate(d); setTime(t)
+  }
 
   const view = async (d = date, t = time) => {
     if (!cameraId) { push('Pick a camera first', 'error'); return }
+    const info = rec?.[String(cameraId)]
+    const ready = readyLimit()
+    // A camera added less than 5 minutes ago: nothing is ready yet.
+    if (info?.oldest && ready < fromAt(info.oldest)) {
+      const at = new Date(fromAt(info.oldest).getTime() + READY_SECS * 1000)
+      push(`Recording started at ${hhmm(fromAt(info.oldest))}. Playback is ready from ${hhmm(at)}.`, 'info')
+      return
+    }
+    // The last 5 minutes are still being recorded: play from just before.
+    if (fromParts(d, t) > ready) {
+      ;[d, t] = toParts(ready)
+      setDate(d); setTime(t)
+      push(`The last 5 minutes are not ready for playback yet. Playing from ${t}.`, 'info')
+    }
+    // Say so when the site PC can't help; it is still asked: the recorder
+    // may hold the moment, and a report may simply be late.
+    if (info && !info.online) {
+      push(`The site PC last reported ${agoLabel(info.reported_ago_s)}. `
+        + 'It must be on, with NorisVue open, to play footage.', 'info')
+    } else if (info?.spans?.length && !isRecorded(info.spans, atOf(d, t))) {
+      push('That moment is not in the site PC\'s recordings. Trying the recorder.', 'info')
+    }
     const my = ++reqId.current
     setBusy(true); setWaiting(true); setSrc(null); stopCurrent()
     try {
-      const at = `${d} ${t.length === 5 ? `${t}:00` : t}`
+      const at = atOf(d, t)
       const { data } = await api.post('/playback/start', { camera_id: +cameraId, at })
       const url = data?.data?.hls_url
       const stream = data?.data?.stream || null
@@ -216,7 +352,9 @@ export default function Playback() {
       // Give the relay a moment to spin up ffmpeg and write first segments.
       setTimeout(() => {
         if (my !== reqId.current) return
-        setSrc(url); setWaiting(false); setPlaying({ name, at: fromParts(d, t) })
+        clip.current = { name, at: fromParts(d, t) }
+        shownSec.current = -1
+        setSrc(url); setWaiting(false); setPlaying(clip.current)
       }, 1500)
     } catch (e) {
       if (my === reqId.current) setWaiting(false)
@@ -226,10 +364,10 @@ export default function Playback() {
     }
   }
 
-  /** Sets the date and time from a Date, never later than now. */
+  /** Sets the date and time from a Date, never later than can be played. */
   const pickMoment = (when) => {
-    const now = new Date()
-    const [d, t] = toParts(when > now ? now : when)
+    const ready = readyLimit()
+    const [d, t] = toParts(when > ready ? ready : when)
     setDate(d); setTime(t)
     return [d, t]
   }
@@ -246,13 +384,16 @@ export default function Playback() {
 
   const cam = cams.find((c) => String(c.id) === String(cameraId))
   const chosen = fromParts(date, time)
+  const info = rec ? rec[String(cameraId)] : undefined   // undefined: not known
+  const daySpans = info ? info.spans.map((s) => spanOnDate(s, date)).filter(Boolean) : null
+  const badge = rec && cam ? pcBadge(info) : null
 
   if (loading) return <div className="loading"><div className="spinner" />Loading cameras…</div>
 
   return (
     <>
       <PageHead title="Playback">
-        Footage streamed straight from the recorder — nothing is stored.
+        Footage recorded on the site PC, kept for the days chosen in NorisVue.
       </PageHead>
 
       {cams.length === 0 ? (
@@ -268,11 +409,11 @@ export default function Playback() {
             <div className="pb-screen">
               {src ? (
                 <>
-                  <PlaybackPlayer src={src} />
+                  <PlaybackPlayer src={src} onTime={followClip} />
                   {playing && (
                     <div className="pb-osd">
                       <span className="osd-rec"><i />Playback</span>
-                      <span className="osd-text">{playing.name} · {stamp(playing.at)}</span>
+                      <span className="osd-text">{playing.name} · {stamp(chosen)}</span>
                     </div>
                   )}
                 </>
@@ -282,13 +423,15 @@ export default function Playback() {
                     <>
                       <div className="spinner" />
                       <h3>Requesting footage…</h3>
-                      <p>Asking the recorder for {cam?.name || 'this camera'} at {stamp(chosen)}.</p>
+                      <p>Asking the site PC for {cam?.name || 'this camera'} at {stamp(chosen)}.</p>
                     </>
                   ) : (
                     <>
                       <div className="empty-ico"><Icon name="play" size={24} /></div>
                       <h3>Pick a time and tap “View footage”</h3>
-                      <p>Playback is pulled live from the recorder for the moment you choose.</p>
+                      <p>{daySpans
+                        ? 'The shaded parts of the timeline are recorded on the site PC.'
+                        : 'Footage is played from the site PC’s recordings for the moment you choose.'}</p>
                     </>
                   )}
                 </div>
@@ -310,8 +453,16 @@ export default function Playback() {
                   ))}
                 </div>
               </div>
-              <Timeline date={date} time={time}
+              <Timeline date={date} time={time} spans={daySpans}
                 onPick={(secs) => { setTime(hms(secs)); clearClip() }} />
+              {daySpans && (
+                <div className="tl-legend">
+                  <span className="tl-key" aria-hidden="true" />
+                  {daySpans.length
+                    ? 'Recorded on the site PC'
+                    : `Nothing recorded on the site PC on ${longDate(chosen)}`}
+                </div>
+              )}
             </div>
           </section>
 
@@ -338,6 +489,7 @@ export default function Playback() {
                 <div className="field">
                   <label className="form-label" htmlFor="pb-date">Date</label>
                   <input id="pb-date" className="form-control" type="date" value={date} max={todayStr()}
+                    min={info?.oldest ? info.oldest.slice(0, 10) : undefined}
                     onChange={(e) => { setDate(e.target.value); clearClip() }} />
                 </div>
                 <div className="field">
@@ -367,8 +519,27 @@ export default function Playback() {
                   <span className="badge badge-off mono">{cam.stream_name}</span>
                 </div>
               )}
+              {badge && (
+                <div className="pb-meta">
+                  <span className="muted small">Site PC</span>
+                  <span className={`badge ${badge[0]}`}>{badge[0] === 'badge-ok' && <i />}{badge[1]}</span>
+                </div>
+              )}
+              {info && (
+                <div className="pb-meta">
+                  <span className="muted small">Keeps {keepLabel(info.keep_days)}</span>
+                  <span className="small">
+                    {!info.oldest ? 'Nothing recorded yet'
+                      : readyLimit() < fromAt(info.oldest)
+                        ? `Ready for playback at ${hhmm(new Date(fromAt(info.oldest).getTime() + READY_SECS * 1000))}`
+                        : <>From {stamp(fromAt(info.oldest))}</>}
+                  </span>
+                </div>
+              )}
               <p className="hint" style={{ margin: 0 }}>
-                Works with recorders that support playback by time (Dahua, Hikvision, CP Plus, Uniview).
+                Footage comes from the site PC’s recordings. NorisVue must be open and
+                signed in on that PC. Footage can be played once it is 5 minutes old.
+                A moment it did not record is asked of the recorder.
               </p>
             </div>
           </aside>
