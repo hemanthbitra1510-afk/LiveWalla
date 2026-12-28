@@ -248,6 +248,7 @@ export default function Playback() {
   const reqId = useRef(0)                         // ignores answers to superseded requests
   const clip = useRef(null)                       // the clip on screen, for the clock
   const shownSec = useRef(-1)                     // the second of it the clock shows
+  const screenRef = useRef(null)                  // the player box
   // What each camera's site PC has recorded, by camera id; null until known,
   // and for ever on a backend that does not report it (the page then works
   // as it did, without the shading).
@@ -306,6 +307,15 @@ export default function Playback() {
     setDate(d); setTime(t)
   }
 
+  /** On a phone the player sits below the controls: when footage is asked
+   *  for, bring it into sight. Nothing moves if it is already in view. */
+  const showScreen = () => {
+    const el = screenRef.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    if (r.top < 0 || r.bottom > window.innerHeight) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   const view = async (d = date, t = time) => {
     if (!cameraId) { push('Pick a camera first', 'error'); return }
     const info = rec?.[String(cameraId)]
@@ -332,6 +342,7 @@ export default function Playback() {
     }
     const my = ++reqId.current
     setBusy(true); setWaiting(true); setSrc(null); stopCurrent()
+    showScreen()
     try {
       const at = atOf(d, t)
       const { data } = await api.post('/playback/start', { camera_id: +cameraId, at })
@@ -406,7 +417,7 @@ export default function Playback() {
       ) : (
         <div className="pb-layout">
           <section className="pb-stage">
-            <div className="pb-screen">
+            <div className="pb-screen" ref={screenRef}>
               {src ? (
                 <>
                   <PlaybackPlayer src={src} onTime={followClip} />

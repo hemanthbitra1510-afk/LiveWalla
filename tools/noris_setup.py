@@ -336,6 +336,8 @@ def rtsp_url(brand, ip, user, pwd, channel, stream):
         return f"{base}/media/video{channel}"
     if brand == "generic":
         return f"{base}/stream{sub + 1}"
+    if brand == "cpplus_new":           # newer CP Plus firmware: realmonitor is 404
+        return f"{base}/video/live?channel={channel}&subtype={sub}"
     return f"{base}/cam/realmonitor?channel={channel}&subtype={sub}"
 
 
@@ -344,7 +346,8 @@ def camera_problem(out):
     if "401" in out:
         return "Wrong password", "Wrong username or password."
     if "404" in out:
-        return "Wrong channel", "That channel doesn't exist. Try another number."
+        return "Wrong channel", ("That channel doesn't exist. Try another number.\n"
+                                 "A newer CP Plus camera needs brand cpplus_new.")
     return "No response", "No video. Check the IP and that the camera is on."
 
 
@@ -517,6 +520,11 @@ def playback_url(live_url, start, end):
     u = re.match(r"/media/video(\d+)$", path)
     if u:
         return f"{base}/c{u[1]}/b{int(start.timestamp())}/e{int(end.timestamp())}/replay/"
+
+    # Newer CP Plus cameras (/video/live) keep no footage of their own and
+    # offer no replay: "" means there is no recorder to ask, only this PC.
+    if path.startswith("/video/live"):
+        return ""
 
     return None                                   # generic cameras: no standard
 
@@ -1142,7 +1150,9 @@ class PlaybackRelay:
         pick = pick_recording(files, at)
         if pick is None or files[pick[0]][0] > at:
             # This PC did not record that moment: ask the recorder.
-            url = playback_url(cam["url"], when, when + timedelta(seconds=dur)) or job_url
+            url = playback_url(cam["url"], when, when + timedelta(seconds=dur))
+            if url is None:                   # "" = this camera has no recorder
+                url = job_url
             if url:
                 return (["-re", "-rtsp_transport", "tcp",
                          "-stimeout" if old_ff else "-timeout", "15000000",
@@ -3334,7 +3344,7 @@ class SetupApp(tk.Tk):
         lbl("BRAND", 6)
         self.in_brand = ttk.Combobox(inner, state="readonly", style="N.TCombobox",
                                      font=F_BODY, width=12,
-                                     values=["dahua", "hikvision", "cpplus",
+                                     values=["dahua", "hikvision", "cpplus", "cpplus_new",
                                              "uniview", "secureye", "generic"])
         self.in_brand.set("dahua")
         put(self.in_brand, 6, 1)
@@ -3356,7 +3366,7 @@ class SetupApp(tk.Tk):
                                        values=["Detect automatically",
                                                "Local — this site is reachable",
                                                "Via streaming server — no public IP"])
-        self.in_deliver.set("Detect automatically")
+        self.in_deliver.set("Via streaming server — no public IP")
         put(self.in_deliver, 8, 1, 3)
 
         lbl("SAVE TO", 9)
@@ -5285,7 +5295,8 @@ class SetupApp(tk.Tk):
                                  "Passwords are case-sensitive and often contain symbols.")
                 elif "404" in out:
                     why, hint = ("That channel doesn't exist on this device.",
-                                 "Try a different channel number.")
+                                 "Try a different channel number. A newer CP Plus "
+                                 "camera needs brand cpplus_new.")
                 elif "timed out" in out.lower() or "refused" in out.lower():
                     why, hint = ("The camera did not respond.",
                                  "Check the IP, and that the camera is powered on.")

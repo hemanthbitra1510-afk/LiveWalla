@@ -68,7 +68,7 @@ final class DvrController extends Controller
         $v = Validator::make($b, [
             'name'     => 'required|string|max:120',
             'location' => 'required|string|max:120',
-            'brand'    => 'required|in:dahua,hikvision,cpplus,uniview,secureye,generic',
+            'brand'    => 'required|in:dahua,hikvision,cpplus,cpplus_new,uniview,secureye,generic',
         ]);
         if ($v->fails()) {
             Response::error('Please check the highlighted fields', 422, ['errors' => $v->errors()]);
@@ -94,7 +94,7 @@ final class DvrController extends Controller
         $v = Validator::make($b, [
             'name'     => 'required|string|max:120',
             'location' => 'required|string|max:120',
-            'brand'    => 'required|in:dahua,hikvision,cpplus,uniview,secureye,generic',
+            'brand'    => 'required|in:dahua,hikvision,cpplus,cpplus_new,uniview,secureye,generic',
         ]);
         if ($v->fails()) {
             Response::error('Please check the highlighted fields', 422, ['errors' => $v->errors()]);

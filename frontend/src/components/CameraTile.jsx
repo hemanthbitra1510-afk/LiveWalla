@@ -5,22 +5,31 @@ import Icon from './Icon'
 import Clock from './Clock'
 import { toggleFullscreen, useFullscreen } from './fullscreen'
 
-export default function CameraTile({ camera }) {
+/** `onFull`, when given, opens the camera in the swipeable full-screen view
+ *  instead of making this one tile full screen. */
+export default function CameraTile({ camera, onFull }) {
   const ref = useRef(null)
   const full = useFullscreen(ref)
   const fullLabel = full ? 'Exit full screen' : 'Full screen'
+  const toggle = () => (onFull ? onFull(camera) : toggleFullscreen(ref.current))
 
   return (
-    // Double-click a tile to watch that camera full screen.
-    <div className="tile" ref={ref} onDoubleClick={() => toggleFullscreen(ref.current)}>
+    // Click a tile to open that camera full screen (double-click where there
+    // is no full-screen viewer to open).
+    <div className={`tile${onFull ? ' clickable' : ''}`} ref={ref}
+      onClick={onFull ? toggle : undefined}
+      onDoubleClick={onFull ? undefined : toggle}
+      title={onFull ? `Open ${camera.name}` : undefined}>
       <div className="live-dot"><i />LIVE</div>
 
-      <div className="tile-tools" onDoubleClick={(e) => e.stopPropagation()}>
+      {/* The buttons do their own thing, not also open the camera. */}
+      <div className="tile-tools" onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}>
         <Link className="tile-btn" to={`/playback?camera=${camera.id}`}
           title="Play back recorded footage" aria-label={`Play back ${camera.name}`}>
           <Icon name="history" size={16} />
         </Link>
-        <button type="button" className="tile-btn" onClick={() => toggleFullscreen(ref.current)}
+        <button type="button" className="tile-btn" onClick={toggle}
           title={fullLabel} aria-label={`${fullLabel}: ${camera.name}`}>
           <Icon name={full ? 'minimize' : 'maximize'} size={16} />
         </button>

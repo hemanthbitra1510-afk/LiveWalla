@@ -15,7 +15,8 @@ const BLANK = {
   username: 'admin', password: '', channels: 8, notes: '', enabled: 1,
 }
 
-const BRANDS = ['dahua', 'hikvision', 'cpplus', 'uniview', 'secureye', 'generic']
+const BRANDS = ['dahua', 'hikvision', 'cpplus', 'cpplus_new', 'uniview', 'secureye', 'generic']
+const BRAND_LABEL = { cpplus_new: 'cpplus_new (CP Plus, new firmware)' }
 
 export default function DvrManagement() {
   const { isOwner, canManage } = useAuth()
@@ -158,7 +159,7 @@ export default function DvrManagement() {
             <div className="field">
               <label className="form-label">Brand</label>
               <select className="form-control" value={form.brand} onChange={(e) => set('brand', e.target.value)}>
-                {BRANDS.map((b) => <option key={b} value={b}>{b}</option>)}
+                {BRANDS.map((b) => <option key={b} value={b}>{BRAND_LABEL[b] || b}</option>)}
               </select>
             </div>
             <div className="field">

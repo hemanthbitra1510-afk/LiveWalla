@@ -614,6 +614,7 @@ textarea.form-control { height: auto; min-height: 90px; padding: 10px 14px; resi
   box-shadow: var(--shadow), 0 0 0 1px var(--active-line), 0 18px 44px -20px rgba(37, 99, 235, .8);
 }
 .tile video { width: 100%; aspect-ratio: 16/9; display: block; background: transparent; object-fit: cover; }
+.tile.clickable { cursor: pointer; }
 
 .live-dot {
   position: absolute; top: 10px; left: 10px; z-index: 2;
@@ -677,6 +678,59 @@ textarea.form-control { height: auto; min-height: 90px; padding: 10px 14px; resi
 /* The whole wall, full screen. */
 .live-wall:fullscreen { background: #050a17; padding: 20px 24px; overflow-y: auto; }
 .live-wall:-webkit-full-screen { background: #050a17; padding: 20px 24px; overflow-y: auto; }
+
+/* One camera full screen; swipe, drag, ← / → or the side arrows slide to the next. */
+.stage { display: none; }
+.stage.open {
+  position: fixed; inset: 0; z-index: 150;
+  display: block; overflow: hidden; background: #000;
+  overscroll-behavior: none;             /* a sideways touchpad swipe is not "back" */
+  -webkit-user-select: none; user-select: none;
+  animation: fade .25s var(--ease);
+}
+.stage.idle, .stage.idle .stage-track { cursor: none; }
+.stage-track { position: absolute; inset: 0; touch-action: pan-y pinch-zoom; cursor: grab; }
+.stage-track[data-drag] { cursor: grabbing; }
+.stage-slide {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center; background: #000;
+  transition: transform .46s cubic-bezier(.22, .8, .24, 1);
+  will-change: transform; -webkit-backface-visibility: hidden; backface-visibility: hidden;
+}
+.stage-track[data-drag] .stage-slide { transition: none; }
+.stage-slide video { width: 100%; height: 100%; display: block; object-fit: contain; background: #000; pointer-events: none; }
+.stage-slide .live-dot { top: 16px; left: 16px; }
+.stage-slide .tile-bar { left: 16px; right: 16px; bottom: 16px; }
+.stage-slide .tile-name { font-size: .9rem; padding: 5px 12px; }
+.stage .spinner { border-color: rgba(255, 255, 255, .18); border-top-color: #38bdf8; margin-bottom: 4px; }
+
+.stage-ui {
+  position: absolute; top: 12px; right: 12px; z-index: 5;
+  display: flex; align-items: center; gap: 8px;
+  transition: opacity .35s var(--ease);
+}
+.stage-count {
+  padding: 5px 10px; border-radius: 8px;
+  background: rgba(6, 10, 24, .62); border: 1px solid rgba(255, 255, 255, .12);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  color: #fff; font-family: var(--mono); font-size: .78rem;
+}
+.stage-nav {
+  position: absolute; top: 50%; z-index: 5;
+  width: 50px; height: 50px; margin-top: -25px; padding: 0;
+  display: grid; place-items: center; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .16); background: rgba(6, 10, 24, .5); color: #fff;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  cursor: pointer;
+  transition: opacity .35s var(--ease), background .2s, border-color .2s, transform .2s var(--ease);
+}
+.stage-nav.prev { left: 18px; }
+.stage-nav.next { right: 18px; }
+.stage-nav:hover { background: rgba(37, 99, 235, .6); border-color: rgba(147, 197, 253, .6); transform: scale(1.06); }
+.stage-nav:active { transform: scale(.96); }
+.stage-nav:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(56, 189, 248, .5); }
+.stage.idle .stage-ui, .stage.idle .stage-nav { opacity: 0; pointer-events: none; }
+@media (hover: none) { .stage-nav { width: 42px; height: 42px; margin-top: -21px; } }
 
 /* Recent activity, beside the wall. */
 .activity {

@@ -1,12 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
 import { useAuth } from '../api/auth'
 import CameraTile from '../components/CameraTile'
+import CameraStage from '../components/CameraStage'
 import { PageHead } from '../components/Brand'
 import Icon from '../components/Icon'
 import { useCameras, siteOf } from '../components/Layout'
-import { toggleFullscreen, useFullscreen } from '../components/fullscreen'
+import {
+  enterFullscreen, exitFullscreen, fullscreenElement, toggleFullscreen, useFullscreen,
+} from '../components/fullscreen'
 
 const SIZES = [
   { n: 1, k: 1, cls: 'g1' }, { n: 4, k: 2, cls: 'g2' },
@@ -49,6 +53,36 @@ export default function LiveView() {
 
   const shown = groups.reduce((n, [, list]) => n + list.length, 0)
   const siteCount = new Set(cams.map(siteOf)).size
+
+  // One camera full screen, sliding through every camera on the wall in order.
+  const stageRef = useRef(null)
+  const [stageId, setStageId] = useState(null)
+  const order = useMemo(() => groups.flatMap(([, list]) => list), [groups])
+
+  const openStage = useCallback((cam) => {
+    flushSync(() => setStageId(cam.id))       // on screen before it goes full screen
+    // Inside the click, as browsers require. When the whole wall is already
+    // full screen, the camera simply covers it.
+    if (!fullscreenElement()) enterFullscreen(stageRef.current)
+  }, [])
+
+  const closeStage = useCallback(() => {
+    if (fullscreenElement() === stageRef.current) exitFullscreen()
+    setStageId(null)
+  }, [])
+
+  // Esc (or the browser's own control) left full screen: close the camera too.
+  const stageOpen = stageId != null
+  useEffect(() => {
+    if (!stageOpen) return
+    const sync = () => { if (!fullscreenElement()) setStageId(null) }
+    document.addEventListener('fullscreenchange', sync)
+    document.addEventListener('webkitfullscreenchange', sync)
+    return () => {
+      document.removeEventListener('fullscreenchange', sync)
+      document.removeEventListener('webkitfullscreenchange', sync)
+    }
+  }, [stageOpen])
 
   if (loading) return <div className="loading"><div className="spinner" />Loading cameras…</div>
 
@@ -124,8 +158,11 @@ export default function LiveView() {
               </div>
             ) : groups.map(([location, list]) => (
               <CameraWall key={location} location={location} list={list} size={size}
-                showHead={!site} />
+                showHead={!site} onFull={openStage} />
             ))}
+            {/* Inside the wall, so it can also cover the wall when that is full screen. */}
+            <CameraStage ref={stageRef} cams={order} id={stageId}
+              onChange={setStageId} onClose={closeStage} />
           </div>
 
           {!isViewer && showAct && <ActivityPanel onClose={() => setShowAct(false)} />}
@@ -135,7 +172,7 @@ export default function LiveView() {
   )
 }
 
-function CameraWall({ location, list, size, showHead }) {
+function CameraWall({ location, list, size, showHead, onFull }) {
   const [page, setPage] = useState(0)
   const pages = Math.max(1, Math.ceil(list.length / size.n))
 
@@ -163,7 +200,7 @@ function CameraWall({ location, list, size, showHead }) {
         </div>
       )}
       <div className={`wall ${size.cls}`}>
-        {shown.map((c) => <CameraTile key={c.id} camera={c} />)}
+        {shown.map((c) => <CameraTile key={c.id} camera={c} onFull={onFull} />)}
       </div>
     </section>
   )

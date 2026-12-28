@@ -27,6 +27,8 @@ final class RtspUrlBuilder
         return match ($dvr['brand'] ?? 'generic') {
             'hikvision' => "{$base}/Streaming/Channels/{$channel}{$hikStream}",
             'uniview'   => "{$base}/media/video{$channel}",
+            // Newer CP Plus firmware: /cam/realmonitor answers 404 there.
+            'cpplus_new' => "{$base}/video/live?channel={$channel}&subtype={$subtype}",
             'generic'   => "{$base}/stream" . ($subtype + 1),
             default     => "{$base}/cam/realmonitor?channel={$channel}&subtype={$subtype}",
         };

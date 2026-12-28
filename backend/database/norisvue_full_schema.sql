@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS dvrs (
     id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     company_id       BIGINT UNSIGNED NOT NULL,
     name             VARCHAR(120)    NOT NULL,
-    brand            ENUM('dahua','hikvision','cpplus','uniview','secureye','generic')
+    brand            ENUM('dahua','hikvision','cpplus','cpplus_new','uniview','secureye','generic')
                                      NOT NULL DEFAULT 'dahua',
     location         VARCHAR(120)    NOT NULL DEFAULT '',
     public_ip        VARCHAR(190)    NOT NULL DEFAULT '',

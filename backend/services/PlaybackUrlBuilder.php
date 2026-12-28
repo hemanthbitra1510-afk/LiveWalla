@@ -57,6 +57,10 @@ final class PlaybackUrlBuilder
                 gmdate('Ymd\THis\Z', $startTs),
                 gmdate('Ymd\THis\Z', $endTs)
             ),
+            // Newer CP Plus cameras keep no footage of their own (no ONVIF
+            // replay service), so there is no recorder to ask: an empty URL
+            // tells the site PC to play from its own recordings instead.
+            'cpplus_new' => '',
             // Uniview shares the Dahua-style playback path.
             'uniview' => sprintf(
                 '%s/cam/playback?channel=%d&subtype=%d&starttime=%s&endtime=%s',
