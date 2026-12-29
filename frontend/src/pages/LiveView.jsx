@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
-import { api } from '../api/client'
+import { api, errorText } from '../api/client'
 import { useAuth } from '../api/auth'
+import { useToast } from '../components/Toast'
+import Confirm from '../components/Confirm'
 import CameraTile from '../components/CameraTile'
 import CameraStage from '../components/CameraStage'
 import { PageHead } from '../components/Brand'
@@ -18,8 +20,9 @@ const SIZES = [
 ]
 
 export default function LiveView() {
-  const { isViewer } = useAuth()
-  const { cams, loading } = useCameras()
+  const { isViewer, isOwner } = useAuth()
+  const { cams, loading, dropCam } = useCameras()
+  const { push } = useToast()
   const [params] = useSearchParams()
   const site = params.get('site') || ''          // chosen in the Sites menu; '' = every site
   const [q, setQ] = useState('')
@@ -83,6 +86,21 @@ export default function LiveView() {
       document.removeEventListener('webkitfullscreenchange', sync)
     }
   }, [stageOpen])
+
+  // Deleting, as on the Cameras page: owners only, and only once confirmed.
+  const [doomed, setDoomed] = useState(null)
+  const [deleting, setDeleting] = useState(false)
+  const askDelete = useCallback((cam) => {
+    if (fullscreenElement()) exitFullscreen()   // the question opens outside it
+    setDoomed(cam)
+  }, [])
+  const remove = async () => {
+    setDeleting(true)
+    try {
+      await api.delete(`/cameras/${doomed.id}`)
+      push('Camera deleted'); dropCam(doomed.id); setDoomed(null)
+    } catch (e) { push(errorText(e), 'error') } finally { setDeleting(false) }
+  }
 
   if (loading) return <div className="loading"><div className="spinner" />Loading cameras…</div>
 
@@ -158,7 +176,7 @@ export default function LiveView() {
               </div>
             ) : groups.map(([location, list]) => (
               <CameraWall key={location} location={location} list={list} size={size}
-                showHead={!site} onFull={openStage} />
+                showHead={!site} onFull={openStage} onDelete={isOwner ? askDelete : undefined} />
             ))}
             {/* Inside the wall, so it can also cover the wall when that is full screen. */}
             <CameraStage ref={stageRef} cams={order} id={stageId}
@@ -168,11 +186,17 @@ export default function LiveView() {
           {!isViewer && showAct && <ActivityPanel onClose={() => setShowAct(false)} />}
         </div>
       )}
+
+      {doomed && (
+        <Confirm title="Delete camera?"
+          message={`"${doomed.name}" will be removed from your account. To also stop the site PC sending it, remove it in NorisVue on that PC instead.`}
+          onConfirm={remove} onClose={() => setDoomed(null)} busy={deleting} />
+      )}
     </div>
   )
 }
 
-function CameraWall({ location, list, size, showHead, onFull }) {
+function CameraWall({ location, list, size, showHead, onFull, onDelete }) {
   const [page, setPage] = useState(0)
   const pages = Math.max(1, Math.ceil(list.length / size.n))
 
@@ -200,7 +224,7 @@ function CameraWall({ location, list, size, showHead, onFull }) {
         </div>
       )}
       <div className={`wall ${size.cls}`}>
-        {shown.map((c) => <CameraTile key={c.id} camera={c} onFull={onFull} />)}
+        {shown.map((c) => <CameraTile key={c.id} camera={c} onFull={onFull} onDelete={onDelete} />)}
       </div>
     </section>
   )

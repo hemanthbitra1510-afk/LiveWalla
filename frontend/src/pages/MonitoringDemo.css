@@ -1,0 +1,27 @@
+.auth-shell.monitor-login{position:relative;isolation:isolate;display:flex;justify-content:flex-end;padding:0;background:#061329}
+.monitor-login .auth-stage{width:clamp(490px,38vw,640px);padding:24px clamp(20px,3vw,54px);background:linear-gradient(90deg,transparent,#020a1e99)}
+.monitor-login .auth-top .brand{display:flex;margin-right:auto}
+.monitor-login .auth-top{padding:12px 16px;border-radius:18px;background:var(--glass-solid)}
+.monitor-login .auth-card{background:var(--glass-solid);box-shadow:0 25px 80px #01061560}
+.monitor-login .auth-credit{display:block;background:var(--glass-solid);border-radius:12px;padding:8px}
+.room-demo{position:absolute;inset:0;z-index:-1;overflow:hidden}
+.room-demo:after{content:'';position:absolute;inset:0;background:linear-gradient(0deg,#010818dc,transparent 27%),linear-gradient(90deg,#0011270d,transparent 45%,#02091c7a);pointer-events:none}
+.room-frame{position:absolute;width:max(100vw,150dvh);aspect-ratio:3/2;left:12%;top:28%;transform:translate(-12%,-28%)}
+.room-frame img,.room-frame svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.room-label{position:absolute;z-index:1;color:white}
+.room-label{bottom:5%;left:4%;font:700 clamp(30px,3vw,58px) 'Segoe UI',sans-serif;letter-spacing:-.04em}
+.room-label span{display:block;font:500 14px 'Segoe UI',sans-serif;letter-spacing:.04em;color:#bce4ff}
+.room-led{animation:room-light 1.6s ease-in-out infinite alternate;filter:drop-shadow(0 0 8px cyan)}
+.room-scan{animation:room-sweep 4s ease-in-out infinite alternate;opacity:.55;filter:drop-shadow(0 0 7px cyan)}
+@keyframes room-light{to{opacity:.15}}
+@keyframes room-sweep{to{transform:translateY(345px)}}
+@media(max-width:900px){
+.monitor-login .auth-stage{width:100%;padding:12px 16px;align-items:center;background:none;pointer-events:none}
+.monitor-login .auth-stage>*{pointer-events:auto;width:100%;max-width:470px}
+.monitor-login .auth-panel{margin:clamp(110px,20vh,220px) auto 12px}
+.room-label{display:none}
+.room-frame{left:18%;transform:translate(-18%,-28%)}
+}
+@media(prefers-reduced-motion:reduce){.room-demo *{animation:none!important}}
+
+.room-camera{transform-origin:180px 166px;transition:transform .18s ease-out}

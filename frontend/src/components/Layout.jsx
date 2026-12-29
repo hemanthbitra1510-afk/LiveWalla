@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
 import { useAuth } from '../api/auth'
@@ -21,7 +21,7 @@ const LINKS = [
 export const siteOf = (c) => c.location || 'Unassigned'
 
 /* The camera list feeds both the Sites menu and the Live View. */
-const CamerasCtx = createContext({ cams: [], loading: true })
+const CamerasCtx = createContext({ cams: [], loading: true, dropCam: () => {} })
 export const useCameras = () => useContext(CamerasCtx)
 
 export default function Layout({ children }) {
@@ -68,11 +68,14 @@ export default function Layout({ children }) {
     return Object.entries(n).sort(([a], [b]) => a.localeCompare(b))
   }, [cams])
 
+  // A camera deleted on this page goes at once, without reloading the list.
+  const dropCam = useCallback((id) => setCams((cs) => cs.filter((c) => c.id !== id)), [])
+
   const onLive = pathname === '/live'
   const site = onLive ? params.get('site') || '' : null
 
   return (
-    <CamerasCtx.Provider value={{ cams, loading }}>
+    <CamerasCtx.Provider value={{ cams, loading, dropCam }}>
       <div className={`app-shell${open ? ' nav-open' : ''}`}>
         <aside className="sidebar" aria-label="Menu">
           <div className="sb-brand">

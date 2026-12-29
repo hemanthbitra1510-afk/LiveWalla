@@ -15,14 +15,14 @@ Each camera can also be recorded on this PC for playback, keeping as many days
 as you choose. The recorder is a separate ffmpeg that copies the camera's video
 to disk without re-encoding, so it never touches the live stream.
 
-Only the Python standard library is used, so the built .exe stays small. The
-live preview needs no extra libraries either: ffmpeg decodes the camera and
+The animated login uses Pillow (python -m pip install Pillow).
+The live preview uses ffmpeg, which decodes the camera and
 hands raw frames to tkinter.
 
 Build (or double-click build_exe.bat):
-    python -m pip install pyinstaller
+    python -m pip install pyinstaller pillow
     python -m PyInstaller --onefile --windowed --clean --uac-admin --name NorisVue ^
-        --icon noris.ico --version-file version_info.txt noris_setup.py
+        --add-data "monitoring.png;." --icon noris.ico --version-file version_info.txt noris_setup.py
 """
 
 import os
@@ -941,6 +941,23 @@ def stop_recorder(stream):
     time.sleep(1)                             # let go of the file being written
 
 
+def stop_streamer(stream):
+    """End a camera's live stream on this PC (its start_<stream>.bat and the
+    ffmpeg sending it), however it was started. Its recorder, and a website
+    playback (sent as <stream>_pb), are other processes and are left alone.
+    One started at boot needs administrator rights to stop. `stream` holds
+    only letters, digits, _ and -, as the website names streams."""
+    bat = r"[/\\]start_" + stream + r"\.bat"
+    out = r"[/\\]" + stream + r"(\\index\.m3u8)?\x22?\s*$"   # rtmp://…/<stream> or …\<stream>\index.m3u8
+    ps = (f"$bat = '{bat}'; $out = '{out}'; "
+          "Get-CimInstance Win32_Process | Where-Object { "
+          "($_.Name -eq 'cmd.exe' -and $_.CommandLine -match $bat) -or "
+          "($_.Name -eq 'ffmpeg.exe' -and $_.CommandLine -match $out) } | "
+          "ForEach-Object { taskkill /PID $_.ProcessId /T /F 2>&1 | Out-Null }")
+    run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], timeout=60)
+    time.sleep(1)                             # let go of the files being written
+
+
 # ======================================================= website playback
 # The website's Playback page cannot reach this PC, so it leaves a request:
 # POST /playback/start queues a job naming the camera's stream with "_pb"
@@ -1331,6 +1348,7 @@ class Btn(tk.Frame):
         "ghost":   ("#101a36", TEXT, "#18264d", LINE),
         "quiet":   (None, MUTED, "#16213f", None),
         "on":      (ACTIVE, "#ffffff", ACTIVE_H, ACTIVE_L),   # the chosen one of a row
+        "danger":  ("#101a36", BAD, "#2a1628", LINE),         # removes something
     }
 
     def __init__(self, parent, text, command, kind="ghost", width=None, small=False, **kw):
@@ -1380,7 +1398,8 @@ class Btn(tk.Frame):
         bg, self.fg, self.hover, line = self.KINDS[kind]
         self.bg = bg or self.base
         self.line = line or self.bg
-        self.hover_line = LINE_2 if kind == "ghost" else (line or self.hover)
+        self.hover_line = (LINE_2 if kind == "ghost" else BAD if kind == "danger"
+                           else (line or self.hover))
         self._paint(self.bg, self.line)
 
 
@@ -1993,10 +2012,12 @@ class Scene:
         img = self._image(len(xs), len(ys), vals)
         return img.zoom(sx, sy) if sx > 1 or sy > 1 else img
 
-    def paint_on(self, cv, keep):
+    def paint_on(self, cv, keep, background=None):
         """Put the scene on canvas cv. keep: a list to hold the pictures,
         which tkinter would otherwise drop."""
-        img = self.backdrop()
+        img = self.backdrop()  # Also prepares the glass sampling grid.
+        if background is not None:
+            img = background
         keep.append(img)
         cv.create_image(0, 0, image=img, anchor="nw")
         for s in self.shapes:
@@ -2816,6 +2837,77 @@ class SetupApp(tk.Tk):
         return api(method, path, payload, token, timeout)
 
     # =============================================== screen 1 — sign in
+    def _login_monitor(self, cv):
+        # Source runs can use a project-local wheel matching this interpreter.
+        if not getattr(sys, "frozen", False):
+            deps = os.path.join(os.path.dirname(__file__), ".deps",
+                                f"cp{sys.version_info.major}{sys.version_info.minor}")
+            if os.path.isdir(deps) and deps not in sys.path:
+                sys.path.append(deps)
+        from PIL import Image
+        with Image.open(os.path.join(os.path.dirname(__file__), "monitoring.png")) as image:
+            cv.source = image.convert("RGB")
+        self.monitor_box = None
+        from PIL import ImageDraw, ImageTk
+        # The arm stays fixed; rotate only the camera housing about its hinge.
+        body = cv.source.crop((100, 0, 520, 340)).convert("RGBA")
+        mask = Image.new("L", body.size)
+        ImageDraw.Draw(mask).polygon([(65,143),(79,137),(105,122),(130,117),(163,121),
+            (342,165),(362,177),(370,194),(364,222),(332,285),(320,296),(298,302),
+            (275,301),(130,263),(100,249),(82,226),(73,195),(65,190)],fill=255)
+        body.putalpha(mask)
+        wall = ImageDraw.Draw(cv.source)
+        for x in range(162,493):
+            t = 1-abs(x-327)/166
+            wall.line((x,94 if x>214 else 192,x,322),fill=(7+int(12*t),19+int(17*t),30+int(21*t)))
+        wall.rectangle((165,137,214,192),fill=(90,108,127))
+        phase = angle = target = 0
+        last = None
+
+        def follow(event):
+            nonlocal target
+            x = (event.x_root-cv.winfo_rootx()) / max(1,cv.winfo_width())
+            y = (event.y_root-cv.winfo_rooty()) / max(1,cv.winfo_height())
+            target = max(-12,min(6,12*y-6*x-6))
+
+        cv.bind("<Motion>", follow, add="+")
+        for field in self.login_fields:
+            field.entry.bind("<Motion>", follow, add="+")
+
+        def animate():
+            nonlocal phase, angle, last
+            if self.login_cv is not cv:
+                return
+            if self.monitor_box and cv.winfo_ismapped():
+                x, y, w, h = self.monitor_box
+                phase += .045
+                angle += (target-angle)*.35
+                key = (round(angle*2)/2, w, h)
+                if last != key or not cv.find_withtag("housing"):
+                    scale = w/1536
+                    sprite = body.rotate(-key[0], resample=Image.Resampling.BICUBIC, center=(80,166))
+                    cv.housing = ImageTk.PhotoImage(sprite.resize((round(420*scale), round(340*scale))),master=cv)
+                    cv.delete("housing")
+                    cv.create_image(x+100*scale,y,image=cv.housing,anchor="nw",tags="housing")
+                    last = key
+                cv.delete("monitor-overlay")
+                color = "#65ffda"
+                t = .5 + .5*math.sin(phase)
+                line_y = y+h*(.40+.34*t)
+                cv.create_line(x+w*.083,line_y,x+w*.51,line_y,fill="#77e3df",tags="monitor-overlay")
+                for u,du in ((.348,1),(.399,-1)):
+                    for v,dv in ((.48,1),(.65,-1)):
+                        px,py = x+w*u,y+h*v
+                        cv.create_line(px+du*6,py,px,py,px,py+dv*6,
+                                       fill=color,width=2,tags="monitor-overlay")
+                a = math.radians(angle)
+                px = x+w*(180+212*math.cos(a)-70*math.sin(a))/1536
+                py = y+h*(166+212*math.sin(a)+70*math.cos(a))/1024
+                cv.create_oval(px-3,py-3,px+3,py+3,fill=color,outline="",tags="monitor-overlay")
+            cv.after(50,animate)
+
+        animate()
+
     def screen_login(self):
         self._clear()
         self.logbox = None
@@ -2842,7 +2934,7 @@ class SetupApp(tk.Tk):
             e.bind("<Enter>", self._login_pointer, add="+")
             e.bind("<Leave>", self._login_pointer, add="+")
         self.in_email.focus_set()
-        self._login_pulse(cv)
+        self._login_monitor(cv)
 
     def _login_resized(self, e):
         """Paint again for the new size, once the window stops changing."""
@@ -2880,34 +2972,6 @@ class SetupApp(tk.Tk):
         if self.btn_login.contains(e.x, e.y):
             self.btn_login.click()
 
-    def _login_pulse(self, cv, step=0):
-        """The red dots on the small camera pictures pulse, as on the website."""
-        if self.login_cv is not cv:
-            return
-        t = (1 + math.cos(step * math.pi / 10)) / 2          # 1, down to 0, back: 1.8 s
-        try:
-            cv.itemconfigure("pulse", fill=_hex(_mix((12, 16, 34), _rgb(LIVE), .3 + .7 * t)))
-        except tk.TclError:
-            return
-        self.after(90, self._login_pulse, cv, step + 1)
-
-    @staticmethod
-    def _login_tile_art(lines, box, chips):
-        """The faint drawing of a room on an empty camera picture, kept clear
-        of the picture's rounded corners and of the chips on it."""
-        x1, y1, x2, y2 = box
-        sx, sy = (x2 - x1) / 160, (y2 - y1) / 90
-        colour = _hex(_mix(_stops(TILE_STOPS, .35), (165, 184, 230), .12))
-        segs = VideoView.ART_LINES + ((62, 31, 98, 31), (98, 31, 98, 49),
-                                      (98, 49, 62, 49), (62, 49, 62, 31))
-        for ax, ay, bx, by in segs:
-            if ax in (0, 160) and ay in (0, 90):     # from a corner
-                ax, ay = ax + (bx - ax) * .15, ay + (by - ay) * .15
-            seg = (min(max(x1 + ax * sx, x1 + 1), x2 - 2), min(max(y1 + ay * sy, y1 + 1), y2 - 2),
-                   min(max(x1 + bx * sx, x1 + 1), x2 - 2), min(max(y1 + by * sy, y1 + 1), y2 - 2))
-            for part in _clip_out(seg, chips):
-                lines.append(part + (colour,))
-
     def _login_draw(self):
         """Lay out and paint the sign-in screen for the window's size."""
         self.login_job = None
@@ -2936,118 +3000,29 @@ class SetupApp(tk.Tk):
             (-.04 * W, -.10 * H, 900, 640, .62, (37, 99, 235), .30),
             (1.04 * W, 1.08 * H, 900, 640, .62, (20, 184, 166), .17),
             (.60 * W, .40 * H, 700, 500, .70, (56, 189, 248), .07)))
-        texts, lines = [], []
+        texts = []
 
         def text(x, y, at=None, rise=True, **kw):
             """Words, drawn last, over the glass. at: when, in seconds, they
             rise into place (or only fade in, with rise=False) as the screen opens."""
             texts.append((x, y, at, rise, kw))
 
-        # ---------- left: a pane of glass saying what NorisVue does ----------
+        from PIL import Image, ImageTk
+        ratio = max(W/cv.source.width, H/cv.source.height)
+        pw, ph = math.ceil(cv.source.width*ratio), math.ceil(cv.source.height*ratio)
+        ox, oy = round((pw-W)*.12), round((ph-H)*.28)
+        self.monitor_box = (-ox, -oy, pw, ph)
+        frame = cv.source.resize((pw, ph), Image.Resampling.LANCZOS).crop((ox,oy,ox+W,oy+H))
+        shade = Image.new("L", (1, H))
+        shade.putdata([int(25+175*max(0, (i/H-.75)*4)**2) for i in range(H)])
+        frame.paste((3,10,26), (0,0,W,H), shade.resize((W,H)))
+        backdrop = ImageTk.PhotoImage(frame, master=cv)
         pad = 20
-        side = (pad, pad, snap(pad + (W - 3 * pad) * 1.05 / 2.05), snap(H - pad))
-        sx1, sy1, sx2, sy2 = side
-        sc.add(Shape(side, 24, fill=vglass(side, GLASS_TOP, GLASS_BOTTOM), frost=True,
-                     line=GLASS_LINE, hi=GLASS_HI, shadow=GLASS_SHADOW))
-        ix = sx1 + 32
-        iw = sx2 - 32 - ix
-
-        top = sy1 + 26
-        sc.add(brand_mark((ix, top, ix + 42, top + 42)))
-        text(ix + 56, top + 2, 0, text="NorisVue", font=("Segoe UI Semibold", 13), fill=HEADING)
-        text(ix + 56, top + 24, .03, text="Secure Video Surveillance", font=F_SM, fill=MUTED)
-
-        step = line_height(F_CREDIT) + 1
-        foot = sy2 - 22 - 3 * step            # the credit, at the bottom
-        made, _, who = CREDIT.rpartition(" by ")
-        if made:
-            text(ix, foot, .5, text=f"{made} by", font=F_CREDIT, fill=FAINT)
-            text(ix + text_width(f"{made} by ", F_CREDIT), foot, .5, text=who,
-                 font=F_CREDIT_B, fill=ACCENT)
-        else:
-            text(ix, foot, .5, text=CREDIT, font=F_CREDIT, fill=FAINT)
-        text(ix, foot + step, .52, text=COPYRIGHT, font=F_CREDIT, fill=FAINT)
-        text(ix, foot + 2 * step, .54, text=PRODUCT, font=F_CREDIT, fill=FAINT)
-
-        # In the middle: headline, a small wall of cameras, what it does.
-        # A short window drops the list, then the cameras.
-        lead = ("Set up a camera site in one go, then watch it live or play back "
-                "recorded footage — here, or from any browser.")
-        lead_w = min(iw, 520)
-        probe = cv.create_text(0, 0, text=lead, font=F_LEAD, width=lead_w, anchor="nw")
-        lead_h = cv.bbox(probe)[3] - cv.bbox(probe)[1]
-        cv.delete(probe)
-        h1_step = int(line_height(F_HERO) * .86)
-        tw = (min(iw, 560) - 48) // 4 // S * S                 # each small camera picture
-        th = (tw * 10 // 16 + S // 2) // S * S
-        checks = ("Every camera on your account, live, site by site",
-                  "Playback from this PC or straight from the recorder",
-                  "Installs ffmpeg and IIS for you")
-        height = {"head": 28 + 16 + 2 * h1_step + 14 + lead_h,
-                  "wall": S + 22 + th + 24, "checks": 22 + 3 * 30 - 10}
-        room = foot - 20 - (top + 62)
-        show = ["head", "wall", "checks"]
-        for drop in ("checks", "wall"):
-            if sum(height[p] for p in show) <= room:
-                break
-            show.remove(drop)
-        y = snap(top + 62 + max(0, (room - sum(height[p] for p in show)) // 2))
-
-        ew = snap_up(12 + 15 + 7 + text_width(TAGLINE, F_PILL) + 13)
-        sc.add(Shape((ix, y, ix + ew, y + 28), 14, fill=(SKY, .12), line=(SKY, .32),
-                     ink=(_rgb(INK), video_ink(ix + 19.5, y + 14, 15)),
-                     ink_box=(ix + 11, y + 5, ix + 28, y + 23)))
-        text(ix + 34, y + 14, .06, False, text=TAGLINE, font=F_PILL, fill=INK, anchor="w")
-        y += 28 + 16
-
-        # The website's headline fades from white to sky blue to violet.
-        h1 = ("All your cameras,", "one screen.")
-        span = max(text_width(s, F_HERO) for s in h1)
-        grad = linear((ix, y, ix + span, y + 2 * h1_step), 100,
-                      ((0, (232, 238, 249)), (.35, (232, 238, 249)),
-                       (.75, (125, 211, 252)), (1, (165, 180, 252))))
-        for n, words in enumerate(h1):
-            ly = y + n * h1_step
-            for i, ch in enumerate(words):
-                if ch != " ":
-                    x = ix + text_width(words[:i], F_HERO)
-                    mid = x + text_width(ch, F_HERO) / 2
-                    text(x, ly, .1 + .06 * n, text=ch, font=F_HERO, fill=_hex(grad(mid, ly + h1_step / 2)))
-        y += 2 * h1_step + 14
-        text(ix, y, .22, text=lead, font=F_LEAD, fill=MUTED, width=lead_w)
-        y += lead_h
-
-        if "wall" in show:
-            y = snap_up(y + 22)
-            wall = (ix, y, ix + 4 * tw + 3 * 8 + 24, y + th + 24)
-            sc.add(Shape(wall, 18, fill=GLASS, frost=True, line=GLASS_LINE, hi=GLASS_HI,
-                         shadow=GLASS_SHADOW))
-            chip = ((6, 10, 24), .62)
-            for i, name in enumerate(("Main Gate", "Reception", "Yard", "Store Room")):
-                tx, ty = ix + 12 + i * (tw + 8), y + 12
-                tile = (tx, ty, tx + tw, ty + th)
-                sc.add(Shape(tile, 10, fill=tile_fill(tile), line=GLASS_LINE, solid=True))
-                lw = snap_up(6 + 5 + 4 + text_width("LIVE", F_MINI_B) + 6)
-                nm = elide(name, F_MINI, tw - 20)
-                nw = snap_up(text_width(nm, F_MINI) + 12)
-                chips = ((tx + 4, ty + 4, tx + 4 + lw, ty + 20),
-                         (tx + 4, ty + th - 20, tx + 4 + nw, ty + th - 4))
-                self._login_tile_art(lines, tile, chips)
-                sc.add(Shape(chips[0], 5, fill=chip, tag="chip"))
-                text(tx + 10, ty + 12, text="●", font=("Segoe UI", 5), fill=LIVE,
-                     anchor="w", tags="pulse")
-                text(tx + 19, ty + 12, .3, False, text="LIVE", font=F_MINI_B, fill="#ffffff", anchor="w")
-                sc.add(Shape(chips[1], 5, fill=chip, tag="chip"))
-                text(tx + 10, ty + th - 12, .3, False, text=nm, font=F_MINI, fill="#ffffff", anchor="w")
-            y = wall[3]
-
-        if "checks" in show:
-            y += 22
-            for k, item in enumerate(checks):
-                sc.add(Shape((ix, y, ix + 20, y + 20), 10, own=True,
-                             ink=(_rgb(OK), check_ink(ix + 10, y + 10, 20))))
-                text(ix + 30, y + 10, .36 + .05 * k, text=item, font=F_BODY, fill=TEXT_2, anchor="w")
-                y += 30
+        sy1, sy2 = pad, H-pad
+        sx2 = W-max(480, int(W*.36))-pad
+        ix = 36
+        text(ix,H-126,text="NorisVue",font=("Segoe UI",-38,"bold"),fill="#ffffff")
+        text(ix,H-38,text=CREDIT+"   |   "+COPYRIGHT,font=F_CREDIT,fill="#dce8ff")
 
         # ---------- right: the sign-in card ----------
         stx1, stx2 = sx2 + pad, W - pad
@@ -3093,18 +3068,13 @@ class SetupApp(tk.Tk):
                       "so it can install what's missing")
 
         # ---------- paint ----------
-        sc.paint_on(cv, keep)
+        sc.paint_on(cv, keep, backdrop)
         intro = []                    # (item, x, y, when, rise, target colour)
         for x, y, at, rise, kw in texts:
             kw.setdefault("anchor", "nw")
             item = cv.create_text(x, y, **kw)
             if at is not None:
                 intro.append((item, x, y, at, rise, _rgb(kw["fill"])))
-        for x1, y1, x2, y2, colour in lines:
-            item = cv.create_line(x1, y1, x2, y2, fill=colour, tags="art")
-            intro.append((item, x1, y1, .3, False, _rgb(colour)))
-        if lines:
-            cv.tag_lower("art", "chip")       # under the labels on the pictures
         nx, ny = (fx1 + fx2) // 2, note_y
         item = self.login_msg.place(nx, ny, fx2 - fx1, under=sc.block(nx, ny + 6))
         intro.append((item, nx, ny, .34, False, _rgb(cv.itemcget(item, "fill"))))
@@ -3783,7 +3753,7 @@ class SetupApp(tk.Tk):
                         continue
                     stream = c.get("stream_name") or ""
                     cam = {"stream": stream, "name": c.get("name") or stream or "Camera",
-                           "location": c.get("location") or ""}
+                           "location": c.get("location") or "", "id": c.get("id")}
                     if stream in here:
                         cam.update(url=here[stream]["url"], sub_url=here[stream]["sub_url"],
                                    kind="rtsp")
@@ -3816,6 +3786,10 @@ class SetupApp(tk.Tk):
         # Left to right: back and page arrows (each shown only when needed),
         # cameras per page, refresh.
         self.grid_back = Btn(bar, "◀  All cameras", self._grid_all, kind="ghost", small=True)
+        # Beside "All cameras" while one camera is enlarged.
+        self.grid_remove = Btn(bar, "Remove camera",
+                               lambda: self.grid_focus and self.remove_camera(self.grid_focus),
+                               kind="danger", small=True)
         self.grid_nav = tk.Frame(bar, bg=SIDEBAR)
         Btn(self.grid_nav, "‹", lambda: self._grid_turn(-1), small=True).pack(side="left")
         self.grid_pages = tk.Label(self.grid_nav, text="", bg=SIDEBAR, fg=TEXT,
@@ -3856,6 +3830,7 @@ class SetupApp(tk.Tk):
         self.grid_count.configure(text="")
         self.grid_nav.pack_forget()
         self.grid_back.pack_forget()
+        self.grid_remove.pack_forget()
         if not self.ffmpeg:
             self._grid_need_ffmpeg()
             return
@@ -3871,7 +3846,9 @@ class SetupApp(tk.Tk):
                 self.grid_focus = None
             self._set_sites(cams)
             self._grid_title()
-            self.grid_sub.configure(text=f"{note}  Double-click one to enlarge it.")
+            how = ("Double-click one to enlarge it." if self._is_viewer() else
+                   "Double-click one to enlarge it, right-click it to remove it.")
+            self.grid_sub.configure(text=f"{note}  {how}")
             self.update_idletasks()
             self._grid_layout()
 
@@ -3967,8 +3944,11 @@ class SetupApp(tk.Tk):
             w.destroy()
         if self.grid_focus:
             self.grid_back.pack(side="left", padx=(0, 10), before=self.grid_sizes)
+            if not self._is_viewer():
+                self.grid_remove.pack(side="left", padx=(0, 10), before=self.grid_sizes)
         else:
             self.grid_back.pack_forget()
+            self.grid_remove.pack_forget()
 
         cams = self._grid_visible()
         pages = 1
@@ -4029,6 +4009,7 @@ class SetupApp(tk.Tk):
         for i, cam in enumerate(shown):
             t = PreviewTile(inner, self, cam, vw, vh, fps, prefer_sub, self._grid_open,
                             subtitle=cam.get("location", "") if mixed else "")
+            t.view.bind("<Button-3>", lambda e, cam=cam: self._grid_menu(e, cam))
             r, c = divmod(i, cols)
             t.grid(row=r, column=c, padx=(0 if c == 0 else gap, 0),
                    pady=(0 if r == 0 else gap, 0))
@@ -4076,6 +4057,144 @@ class SetupApp(tk.Tk):
     def _grid_all(self):
         self.grid_focus = None
         self._grid_layout()
+
+    # ------------------------------------------------ removing a camera
+    def _grid_menu(self, e, cam):
+        """Right-click a camera: offer to remove it."""
+        if self._is_viewer() or self.busy:
+            return
+        m = tk.Menu(self, tearoff=0, bg=PANEL, fg=TEXT, activebackground=PRIMARY,
+                    activeforeground="#ffffff", relief="flat", bd=0, font=F_SM)
+        m.add_command(label=f"Remove “{cam['name']}”…",
+                      command=lambda: self.remove_camera(cam))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def remove_camera(self, cam):
+        """Take a camera off the account and, when it is set up on this PC,
+        undo that too, so it isn't sent anywhere and doesn't come back at the
+        next power-on. Its recordings on this PC are deleted only if asked.
+        The account goes first: if the website refuses, nothing is changed."""
+        if self.busy:
+            return
+        name = cam.get("name") or "this camera"
+        if (self.user.get("role") or "").lower() != "owner":
+            messagebox.showinfo(
+                "Owner needed",
+                "Only your company's Owner can remove a camera.\n\n"
+                "Sign in as the Owner, or ask them to remove it.")
+            return
+        if not cam.get("id"):
+            messagebox.showwarning(
+                "Website not reachable",
+                "NorisVue can't reach the website right now, so it can't remove "
+                "cameras.\n\nCheck this PC's internet connection, press “Refresh”, "
+                "then try again.")
+            return
+        root = self._save_root()
+        stream = cam.get("stream") or ""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", stream):
+            stream = ""                       # not a name this app gave: touch nothing here
+        here = bool(stream) and os.path.isfile(os.path.join(root, f"start_{stream}.bat"))
+        recorder = bool(stream) and (os.path.isfile(rec_script(root, stream))
+                                     or os.path.isdir(rec_folder(root, stream)))
+        if (here or recorder) and not is_admin():
+            messagebox.showwarning(
+                "Administrator needed",
+                "Removing a camera set up on this PC needs administrator rights.\n\n"
+                "Close NorisVue, right-click it and choose “Run as administrator”.")
+            return
+
+        what = "It comes off your account, so it no longer shows here or on the website."
+        if here:
+            what += ("\nThis PC stops sending it, and it won't start again when "
+                     "the PC is switched on.")
+        elif cam.get("kind") == "hls":
+            what += ("\n\nIt is set up on another PC. To stop that PC sending it "
+                     "too, remove it in NorisVue on that PC instead.")
+        if not messagebox.askyesno(
+                "Remove camera",
+                f"Remove “{name}”?\n\n{what}\n\nThis can't be undone. To have it "
+                "back, add it again on the “Add camera” tab.",
+                icon="warning", default="no"):
+            return
+        wipe = False
+        if recorder:
+            info = recording_summary(rec_folder(root, stream))
+            if info["count"]:
+                wipe = messagebox.askyesnocancel(
+                    "Remove camera",
+                    f"Also delete the {fmt_size(info['bytes'])} of {name} "
+                    "recorded on this PC?\n\nYes deletes them, No keeps them.")
+                if wipe is None:
+                    return
+            self.pb_stop()                    # it may be playing one of those files
+
+        self._lock(True)
+        self.status(f"Removing {name}…", ACCENT)
+        self.log("", "dim")
+        self.log(f"──── Removing {name} ────", "dim")
+
+        def work():
+            st, resp = self._api("DELETE", f"/cameras/{cam['id']}")
+            if st not in (200, 204, 404):     # 404: already gone, e.g. on the website
+                problem = website_problem(st, resp)
+                self.log(f"✖ Not removed from your account: {problem[0]}", "bad")
+                self.log("  Nothing was changed.", "dim")
+                return finish(problem)
+            self.log("✔ Removed from your account", "ok")
+            if here:
+                self.remove_stream_here(root, stream)
+            if recorder:
+                self.stop_recording(root, stream, wipe)
+            self.log("──── Done ────", "ok")
+            finish(None)
+
+        def finish(problem):
+            try:
+                self.after(0, lambda: done(problem))
+            except (RuntimeError, tk.TclError):
+                pass                          # the window was closed meanwhile
+
+        def done(problem):
+            self._lock(False)
+            if problem:
+                self.status("Camera not removed", BAD)
+                messagebox.showerror("Camera not removed",
+                                     f"Could not remove “{name}”.\n\n"
+                                     f"{problem[0]}\n\n{problem[1]}")
+                return
+            self.status(f"{name} removed", OK)
+            if stream:
+                self.added = [a for a in self.added if f"/{stream}/" not in a.get("url", "")]
+                self._render_added()
+            self.grid_failed.pop(cam.get("url"), None)
+            if self.grid_focus == cam:
+                self.grid_focus = None
+            if self.tab == "preview":
+                self._grid_refresh()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def remove_stream_here(self, root, stream):
+        """Undo what setting up `stream` did on this PC: stop sending it, stop
+        it starting at power-on, and delete its scripts, folder and log. Its
+        recorder is apart: see stop_recording. Runs in a worker thread."""
+        run(["schtasks", "/end", "/tn", f"NORIS_{stream}"], timeout=30)
+        self.disable_autostart(stream)
+        stop_streamer(stream)
+        for path in (os.path.join(root, f"start_{stream}.bat"),
+                     os.path.join(root, f"start_{stream}.vbs"),
+                     os.path.join(root, "logs", f"{stream}.log")):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        if stream.lower() not in (REC_DIR, "logs"):
+            shutil.rmtree(os.path.join(root, stream), ignore_errors=True)
+        self.log("✔ Stopped on this PC; it won't start again at power-on", "ok")
 
     # ================================================ Playback tab
     #

@@ -6,8 +6,9 @@ import Clock from './Clock'
 import { toggleFullscreen, useFullscreen } from './fullscreen'
 
 /** `onFull`, when given, opens the camera in the swipeable full-screen view
- *  instead of making this one tile full screen. */
-export default function CameraTile({ camera, onFull }) {
+ *  instead of making this one tile full screen. `onDelete`, when given (to
+ *  owners), adds a button that asks to delete the camera. */
+export default function CameraTile({ camera, onFull, onDelete }) {
   const ref = useRef(null)
   const full = useFullscreen(ref)
   const fullLabel = full ? 'Exit full screen' : 'Full screen'
@@ -33,6 +34,12 @@ export default function CameraTile({ camera, onFull }) {
           title={fullLabel} aria-label={`${fullLabel}: ${camera.name}`}>
           <Icon name={full ? 'minimize' : 'maximize'} size={16} />
         </button>
+        {onDelete && (
+          <button type="button" className="tile-btn danger" onClick={() => onDelete(camera)}
+            title="Delete camera" aria-label={`Delete ${camera.name}`}>
+            <Icon name="trash" size={16} />
+          </button>
+        )}
       </div>
 
       {camera.hls_url

@@ -28,7 +28,7 @@ export default function Login() {
   const [err, setErr] = useState('')
   const [note, setNote] = useState('')
   const [showPw, setShowPw] = useState(false)
-  const [f, setF] = useState({ email: '', password: '', company: '', name: '' })
+  const [f, setF] = useState({ email: '', password: '', company: '', name: '', contact: '' })
 
   const set = (k, v) => setF((s) => ({ ...s, [k]: v }))
 
@@ -46,19 +46,18 @@ export default function Login() {
         await login(f.email, f.password)
         nav('/')
       } else if (mode === 'register') {
-        await register({ company: f.company, name: f.name, email: f.email, password: f.password })
-        // Picked up by the dashboard, which welcomes them and offers the app.
-        sessionStorage.setItem('noris_new_account', f.company)
-        nav('/')
+        const res = await register({ company: f.company, name: f.name, email: f.email,
+                                     contact: f.contact, password: f.password })
+        setNote(`${res.message} Can't see it? Check your spam folder, or press the button again for a new link.`)
       } else {
         const res = await forgotPassword(f.email)
         setNote(res?.message || 'If that email is registered, a reset link is on its way.')
-        // Debug builds return the link directly so it can be followed
-        // without a mail server configured.
-        if (res?.reset_link) console.info('Reset link:', res.reset_link)
       }
     } catch (ex) {
-      setErr(errorText(ex, mode === 'forgot' ? 'Unable to send the reset link' : 'Unable to sign in'))
+      setErr(errorText(ex,
+        mode === 'forgot' ? 'Unable to send the reset link'
+        : mode === 'register' ? 'Unable to create the account'
+        : 'Unable to sign in'))
     } finally { setBusy(false) }
   }
 
@@ -69,7 +68,7 @@ export default function Login() {
     : 'Send reset link'
 
   return (
-    <AuthShell>
+    <AuthShell showMonitor>
       <div className={`seg-tabs${mode === 'register' ? ' second' : ''}`} role="tablist">
         <button type="button" role="tab" aria-selected={mode !== 'register'}
           className={mode !== 'register' ? 'on' : ''} onClick={go('login')}>Sign in</button>
@@ -113,6 +112,17 @@ export default function Login() {
                   onChange={(e) => set('email', e.target.value)} placeholder="you@company.com" />
               </div>
             </div>
+
+            {mode === 'register' && (
+              <div className="field">
+                <label className="form-label" htmlFor="contact">Contact number</label>
+                <div className="input-icon">
+                  <Icon name="phone" />
+                  <input id="contact" className="form-control" type="tel" autoComplete="tel" value={f.contact} required
+                    maxLength={30} onChange={(e) => set('contact', e.target.value)} placeholder="98765 43210" />
+                </div>
+              </div>
+            )}
 
             {mode !== 'forgot' && (
               <div className="field">

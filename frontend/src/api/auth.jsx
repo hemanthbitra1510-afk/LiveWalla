@@ -11,7 +11,7 @@ export function AuthProvider({ children }) {
   const [ready, setReady] = useState(false)
 
   useEffect(() => {
-    if (!tokens.access) { setReady(true); return }
+    if (!tokens.access) { setUser(null); setReady(true); return }
     api.get('/me')
       .then(({ data }) => {
         setUser(data.data)
@@ -29,8 +29,15 @@ export function AuthProvider({ children }) {
     return data.data.user
   }
 
+  /** Starts a sign-up. The account is created once the emailed link is opened. */
   const register = async (payload) => {
     const { data } = await api.post('/register', payload)
+    return data
+  }
+
+  /** Redeems the emailed link: creates the account and signs in. */
+  const verifyEmail = async (token) => {
+    const { data } = await api.post('/verify-email', { token })
     tokens.set(data.data.access_token, data.data.refresh_token)
     localStorage.setItem('noris_user', JSON.stringify(data.data.user))
     setUser(data.data.user)
@@ -70,7 +77,7 @@ export function AuthProvider({ children }) {
   const canManage = isOwner || user?.role === 'manager'
 
   return (
-    <AuthCtx.Provider value={{ user, ready, isOwner, isViewer, canManage, login, register, logout,
+    <AuthCtx.Provider value={{ user, ready, isOwner, isViewer, canManage, login, register, verifyEmail, logout,
                              forgotPassword, verifyResetToken, resetPassword }}>
       {children}
     </AuthCtx.Provider>

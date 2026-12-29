@@ -24,6 +24,13 @@ final class RefreshToken extends Model
         return $s->fetch() ?: null;
     }
 
+    /** Signs a user out everywhere (after a password reset). */
+    public function revokeAllForUser(int $userId): void
+    {
+        $s = $this->db->prepare('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = :u');
+        $s->execute(['u' => $userId]);
+    }
+
     public function revoke(string $token): void
     {
         $s = $this->db->prepare('UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = :t');

@@ -52,6 +52,8 @@ return [
     'app' => [
         'name'   => 'NORIS CCTV',
         'env'    => env('APP_ENV', 'production'),
+        // Public address of the website; links in emails point here.
+        'url'    => env('APP_URL', 'https://norisvue.com'),
         'debug'  => filter_var(env('APP_DEBUG', 'false'), FILTER_VALIDATE_BOOL),
         // Comma separated list of allowed origins for CORS.
         'cors_origins' => env('CORS_ORIGINS', 'https://norisvue.com,http://localhost:5173'),
@@ -73,6 +75,14 @@ return [
         'access_ttl'     => (int) env('JWT_ACCESS_TTL', '900'),      // 15 min
         'refresh_ttl'    => (int) env('JWT_REFRESH_TTL', '1209600'), // 14 days
         'algo'           => 'HS256',
+    ],
+
+    // Mail API that sends the email verification and password reset links.
+    'auth_mail' => [
+        'url'        => env('AUTH_MAIL_URL', 'https://norissolutions.in/SendMail/VerifyEmail.php'),
+        'product'    => env('AUTH_MAIL_PRODUCT', 'NorisVue'),
+        'verify_ttl' => (int) env('VERIFY_TTL', '1800'), // 30 min
+        'reset_ttl'  => (int) env('RESET_TTL', '900'),   // 15 min
     ],
 
     // 32-byte key (hex or raw) used to encrypt DVR passwords at rest.

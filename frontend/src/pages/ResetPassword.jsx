@@ -9,7 +9,7 @@ export default function ResetPassword() {
   const { verifyResetToken, resetPassword } = useAuth()
   const nav = useNavigate()
   const [params] = useSearchParams()
-  const token = params.get('token') || ''
+  const token = params.get('token') || params.get('Token') || ''
 
   const [state, setState] = useState('checking')   // checking | ready | invalid | done
   const [account, setAccount] = useState(null)

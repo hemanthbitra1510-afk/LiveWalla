@@ -47,7 +47,7 @@ final class User extends Model
             'company_id'    => $d['company_id'],
             'name'          => $d['name'],
             'email'         => strtolower(trim($d['email'])),
-            'password_hash' => password_hash($d['password'], PASSWORD_DEFAULT),
+            'password_hash' => $d['password_hash'] ?? password_hash($d['password'], PASSWORD_DEFAULT),
             'role'          => $d['role'] ?? 'viewer',
         ]);
         return (int) $this->db->lastInsertId();
@@ -69,6 +69,18 @@ final class User extends Model
         }
         $sql .= ' WHERE id = :id AND company_id = :c';
         $this->db->prepare($sql)->execute($params);
+    }
+
+    public function setContact(int $id, string $contact): void
+    {
+        $s = $this->db->prepare('UPDATE users SET contact = :c WHERE id = :id');
+        $s->execute(['c' => $contact, 'id' => $id]);
+    }
+
+    public function setPassword(int $id, string $password): void
+    {
+        $s = $this->db->prepare('UPDATE users SET password_hash = :ph WHERE id = :id');
+        $s->execute(['ph' => password_hash($password, PASSWORD_DEFAULT), 'id' => $id]);
     }
 
     public function delete(int $id, int $companyId): void

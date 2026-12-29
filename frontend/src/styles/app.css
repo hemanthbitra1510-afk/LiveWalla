@@ -658,6 +658,7 @@ textarea.form-control { height: auto; min-height: 90px; padding: 10px 14px; resi
   transition: background .2s, border-color .2s;
 }
 .tile-btn:hover { background: rgba(37, 99, 235, .55); border-color: rgba(147, 197, 253, .6); text-decoration: none; }
+.tile-btn.danger:hover { background: rgba(220, 38, 38, .7); border-color: rgba(252, 165, 165, .6); }
 .tile-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(56, 189, 248, .5); }
 
 .tile-msg {

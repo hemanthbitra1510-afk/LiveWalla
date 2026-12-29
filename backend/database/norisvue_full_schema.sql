@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS users (
     company_id     BIGINT UNSIGNED NOT NULL,
     name           VARCHAR(120)    NOT NULL,
     email          VARCHAR(190)    NOT NULL,
+    contact        VARCHAR(20)     NULL,
     password_hash  VARCHAR(255)    NOT NULL,
     role           ENUM('owner','manager','viewer') NOT NULL DEFAULT 'viewer',
     enabled        TINYINT(1)      NOT NULL DEFAULT 1,
@@ -67,6 +68,24 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     KEY idx_rt_user (user_id),
     CONSTRAINT fk_rt_user FOREIGN KEY (user_id)
         REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------------------------------------------------------------------
+--  pending_registrations - sign-ups waiting for email verification
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS pending_registrations (
+    id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    company        VARCHAR(150)    NOT NULL,
+    name           VARCHAR(120)    NOT NULL,
+    email          VARCHAR(190)    NOT NULL,
+    contact        VARCHAR(20)     NOT NULL DEFAULT '',
+    password_hash  VARCHAR(255)    NOT NULL,
+    token_hash     CHAR(64)        NOT NULL,
+    expires_at     DATETIME        NOT NULL,
+    created_at     TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_preg_email (email),
+    UNIQUE KEY uq_preg_hash (token_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------

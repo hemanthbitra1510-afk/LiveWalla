@@ -4,6 +4,7 @@ import { ToastProvider } from './components/Toast'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import ResetPassword from './pages/ResetPassword'
+import VerifyEmail from './pages/VerifyEmail'
 import Dashboard from './pages/Dashboard'
 import LiveView from './pages/LiveView'
 import Playback from './pages/Playback'
@@ -33,9 +34,11 @@ export default function App() {
       <AuthProvider>
         <ToastProvider>
           <Routes>
+            <Route path="/landing" element={<Navigate to="/login" replace />} />
             <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
             {/* Reachable while signed in too — the link may be opened anywhere. */}
             <Route path="/reset-password" element={<ResetPassword />} />
+            <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/"        element={<Private><Dashboard /></Private>} />
             <Route path="/live"    element={<Private><LiveView /></Private>} />
             <Route path="/playback" element={<Private><Playback /></Private>} />

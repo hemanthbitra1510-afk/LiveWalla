@@ -18,6 +18,10 @@ return static function (array $cfg): array {
         ['GET',    '/health',        fn () => \App\Core\Response::ok(['status' => 'ok', 'time' => date('c')])],
 
         ['POST',   '/register',      fn () => (new AuthController($cfg))->register()],
+        ['POST',   '/verify-email',  fn () => (new AuthController($cfg))->verifyEmail()],
+        ['POST',   '/forgot-password',       fn () => (new AuthController($cfg))->forgotPassword()],
+        ['POST',   '/reset-password/verify', fn () => (new AuthController($cfg))->verifyResetToken()],
+        ['POST',   '/reset-password',        fn () => (new AuthController($cfg))->resetPassword()],
         ['POST',   '/login',         fn () => (new AuthController($cfg))->login()],
         ['POST',   '/refresh',       fn () => (new AuthController($cfg))->refresh()],
         ['POST',   '/logout',        fn () => (new AuthController($cfg))->logout()],
