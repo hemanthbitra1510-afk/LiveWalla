@@ -24,6 +24,13 @@ export const tokens = {
 api.interceptors.request.use((cfg) => {
   const t = tokens.access
   if (t) cfg.headers.Authorization = `Bearer ${t}`
+  // The web host refuses PUT and DELETE (403) before they reach the backend:
+  // send them as POST, naming the real one for backend/index.php.
+  const method = (cfg.method || 'get').toUpperCase()
+  if (['PUT', 'PATCH', 'DELETE'].includes(method)) {
+    cfg.headers['X-HTTP-Method-Override'] = method
+    cfg.method = 'post'
+  }
   return cfg
 })
 

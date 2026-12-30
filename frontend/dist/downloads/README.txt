@@ -1,30 +1,27 @@
-Where the installer goes
-========================
+Where the installer and updates go
+==================================
 
-The site links to:
+The site links to /NorisVue.exe, which is the installer. Installed apps look
+for updates in /downloads/.
 
-    /NorisVue.exe
-
-Upload the built file to the web root on the server — the same folder that
-holds index.html — so the path above resolves. It does not need to live in
-this project, and keeping it out means you are not re-uploading a large binary
-on every deploy.
+To build both, double-click tools\build_installer.bat. Then upload what is
+inside tools\dist\upload to the web root, the folder that holds index.html,
+in this order:
 
     norisvue.com/
     +-- index.html
     +-- assets/
-    +-- NorisVue.exe                <- upload here
+    +-- downloads/
+    |   +-- NorisVue-build-<N>.exe  <- 1. the update itself
+    |   +-- update.json             <- 3. last: tells installed apps it is there
+    +-- NorisVue.exe                <- 2. the installer, for new downloads
 
-To build it:
+The version shown stays 1.0. Each build gets a new number N, and installed apps
+download any build higher than their own, then use it the next time they open.
 
-    cd <folder containing noris_setup.py>
-    python -m PyInstaller --onefile --windowed --uac-admin --name NorisVue noris_setup.py
-
-The result is dist\NorisVue.exe
-
-After uploading, confirm it downloads rather than opening as text:
-
-    https://norisvue.com/NorisVue.exe
+Updates are signed with the key in C:\Users\<you>\.norisvue\update_key.xml on
+the PC that builds them. Keep a private backup of it and never upload it or add
+it to this project: without it, installed apps cannot be updated.
 
 If the server refuses to serve .exe files, add this to .htaccess in the
 web root:

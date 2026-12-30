@@ -184,7 +184,7 @@ export default function CameraManagement() {
               <label className="form-label">Camera IP</label>
               <input className="form-control mono" value={form.camera_ip || ''}
                 onChange={(e) => set('camera_ip', e.target.value)} placeholder="192.168.0.12" />
-              <span className="hint">The camera's own address. Leave blank if it sits behind the recorder.</span>
+              <span className="hint">The camera's own address. NorisVue on the site PC moves to it within a few minutes. Leave blank if it sits behind the recorder.</span>
             </div>
             <div className="field">
               <label className="form-label">Channel</label>

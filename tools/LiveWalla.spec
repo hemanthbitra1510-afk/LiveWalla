@@ -5,7 +5,7 @@ a = Analysis(
     ['noris_setup.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('monitoring.png', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

@@ -13,7 +13,7 @@ error_reporting(E_ALL);
 $origin = $_SERVER['HTTP_ORIGIN'] ?? '*';
 header("Access-Control-Allow-Origin: {$origin}");
 header('Access-Control-Allow-Credentials: true');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-HTTP-Method-Override');
 header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
     http_response_code(204);
@@ -49,6 +49,12 @@ $uri = preg_replace('#^/api#', '', $uri) ?? $uri;
 $uri = '/' . trim((string) $uri, '/');
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+// The web host answers PUT and DELETE with "403 Forbidden" before they reach
+// PHP, so the website and the app send them as POST and name them in a header.
+$override = strtoupper((string) ($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? ''));
+if ($method === 'POST' && in_array($override, ['PUT', 'PATCH', 'DELETE'], true)) {
+    $method = $override;
+}
 $routes = (require __DIR__ . '/routes/api.php')($config);
 
 foreach ($routes as [$m, $path, $handler]) {

@@ -19,17 +19,21 @@ The animated login uses Pillow (python -m pip install Pillow).
 The live preview uses ffmpeg, which decodes the camera and
 hands raw frames to tkinter.
 
-Build (or double-click build_exe.bat):
+Installed with NorisVue-Setup.exe, it also keeps itself up to date.
+
+Build the app, its installer and the update files (double-click build_installer.bat),
+or only the app (build_exe.bat):
     python -m pip install pyinstaller pillow
-    python -m PyInstaller --onefile --windowed --clean --uac-admin --name NorisVue ^
-        --add-data "monitoring.png;." --icon noris.ico --version-file version_info.txt noris_setup.py
+    python -m PyInstaller NorisVue.spec
 """
 
 import os
 import re
 import sys
+import base64
 import json
 import math
+import hashlib
 import time
 import queue
 import shutil
@@ -48,7 +52,7 @@ import urllib.request
 from urllib.parse import urlsplit
 import webbrowser
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 import tkinter.font as tkfont
 
 # ---------------------------------------------------------------- settings
@@ -68,6 +72,27 @@ IIS_PORT     = 8080
 PUSH_HOST    = "norisremote.com"   # MediaMTX on the norisremote.com VPS
 PUSH_RTMP    = 1935      # the PC pushes here
 PUSH_HLS     = 8888      # viewers watch from here (https)
+
+# Automatic updates (see "automatic updates" below). build_installer.bat makes
+# the files that go in UPDATE_URL and signs them with the private half of
+# UPDATE_KEY, which is never part of this project.
+UPDATE_URL     = "https://norisvue.com/downloads/"
+UPDATE_FIRST_S = 60           # the first look, this long after opening
+UPDATE_EVERY_S = 6 * 3600     # and then this often
+UPDATE_MAX     = 300 * 1024 * 1024
+UPDATE_KEY     = int("""
+a735e5e885d8f4c845af8a855459e8efe16e7a015228400307f3504473650878df59edc822a1
+96a18d7858f5631386b4a943430ca64590901d4ff457fe142a430cf30043a83f65796cdffeb6
+f18453336ac5e7e864080e0c4a380483c2868d486be1c3f40d3fb8f5918839e342af64dae7d5
+f35cb7b2876ce137f2d3dedd2eb5f24792d3d048dc3d6661ec98867d638c6895e9005b35028d
+6ace0b0ebed0f0116211dfa2417bfff60eb6a4e6041e585f932f04732193b0717b6713884cd6
+073d6e6c94b6d29cac1ae4223d78caa3401eeed7a688214d790ee862e4d05f9d809169813a32
+905e4e484e5f374c550370397f297a0b007f041c8b9607cb8eec6a3ab891bbcd7679c7d3e1e2
+bbc43907bf3c1820e6140b9b8d164765a50dd897d18c8cdb7492697167d012058d58669ae737
+2ecffbc914e7edb310d572f2c6a53be650e2d629bb04fc9fe87efcf86a7a4d9c487ca3ec0f83
+ad3090058ce9f7599fe9f9c8e3001d06c7e21fafd9874eda23a116c360f4f5e05d129706ec4d
+b1c36679
+""".replace("\n", ""), 16)
 
 # ---------------------------------------------------------------- palette
 # Deep navy with blue accents, matching the website's dark theme.
@@ -225,15 +250,26 @@ def api(method, path, payload=None, token=None, timeout=30):
     if token:
         headers["Authorization"] = "Bearer " + token
     body = json.dumps(payload).encode() if payload is not None else None
+    changed = method not in ("GET", "POST")
+    if changed:
+        # The web host refuses PUT and DELETE before they reach the website's
+        # code: send them as POST, naming the real one for backend/index.php.
+        headers["X-HTTP-Method-Override"] = method
+        method, body = "POST", body or b"{}"
     req = urllib.request.Request(API_BASE + path, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
         try:
-            return e.code, json.loads(e.read().decode() or "{}")
+            resp = json.loads(e.read().decode() or "{}")
         except Exception:
             return e.code, {"message": f"Server error ({e.code})"}
+        # A backend from before that: nothing was done, so never let this 404
+        # pass for "already deleted".
+        if changed and e.code == 404 and "No such endpoint" in str(resp.get("message")):
+            return 501, {"message": "The website's backend needs updating first."}
+        return e.code, resp
     except urllib.error.URLError as e:
         return 0, {"message": f"Cannot reach the server: {e.reason}"}
     except Exception as e:
@@ -255,8 +291,62 @@ def website_problem(st, resp):
     return msg, "Please try again."
 
 
+# The website's playback is answered only while this app is open and signed in,
+# so the sign-in is remembered: after a restart the app carries on by itself.
+# What is kept is the session, never the password, encrypted for this Windows
+# user. The website renews it at each use and ends it after 14 days unused.
+SESSION_FILE = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+                            "NorisVue", "session.json")
+
+
+class _Blob(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_ulong), ("data", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi(func, data):
+    """Windows' own encryption: only this Windows user can read it back."""
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, out = _Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _Blob()
+    if not getattr(ctypes.windll.crypt32, func)(
+            ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
+        raise OSError("Windows could not protect or read the saved sign-in")
+    try:
+        return ctypes.string_at(out.data, out.size)
+    finally:
+        free = ctypes.windll.kernel32.LocalFree
+        free.argtypes = (ctypes.c_void_p,)
+        free(ctypes.cast(out.data, ctypes.c_void_p))
+
+
+def load_session():
+    """The refresh token kept from last time, or None."""
+    try:
+        with open(SESSION_FILE, encoding="utf-8") as fh:
+            return _dpapi("CryptUnprotectData",
+                          base64.b64decode(json.load(fh)["refresh"])).decode() or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_session(token):
+    """Keep `token` for next time; None forgets it. Never raises: without it
+    the app only asks for the password again."""
+    try:
+        if not token:
+            os.remove(SESSION_FILE)
+            return
+        os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
+        with open(SESSION_FILE + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump({"refresh": base64.b64encode(
+                _dpapi("CryptProtectData", token.encode())).decode()}, fh)
+        os.replace(SESSION_FILE + ".tmp", SESSION_FILE)
+    except OSError:
+        pass
+
+
 def find_ffmpeg():
-    for c in ("ffmpeg", r"C:\ffmpeg\bin\ffmpeg.exe",
+    for c in (os.path.join(os.path.dirname(sys.executable), "ffmpeg", "bin", "ffmpeg.exe"),
+              "ffmpeg", r"C:\ffmpeg\bin\ffmpeg.exe",
               os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Links\ffmpeg.exe")):
         rc, _ = run([c, "-version"], timeout=15)
         if rc == 0:
@@ -285,6 +375,169 @@ def refresh_path():
             os.environ["PATH"] = os.pathsep.join(parts) + os.pathsep + os.environ.get("PATH", "")
     except Exception:
         pass
+
+
+# ============================================================ automatic updates
+# Only the installed app updates itself. It asks the website for update.json,
+# {"build", "sha256", "signature"}, and downloads a newer build into the
+# "updates" folder beside it while it runs. Nothing is closed or restarted: the
+# new build takes the old one's place the next time NorisVue is opened. It
+# cannot do so sooner, because a running app still reads parts of itself from
+# its own .exe. The app runs as administrator, so a build is used only if its
+# signature shows it came from Noris, not merely from the website.
+APP_MUTEX = "Global\\NorisVueApp"      # held while the app is open; the installer looks too
+
+
+def build_number():
+    """This app's build, which goes up with every release though the version
+    shown stays the same. 0 when unknown: then it never updates."""
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "build_number.txt")) as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def install_folder():
+    """Where the installer put this app; None for a loose copy or a source run."""
+    folder = os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False) and os.path.isfile(os.path.join(folder, "unins000.exe")):
+        return folder
+    return None
+
+
+def signature_ok(message, signature_hex):
+    """RSA PKCS#1 v1.5 with SHA-256, against UPDATE_KEY."""
+    size = (UPDATE_KEY.bit_length() + 7) // 8
+    try:
+        sig = bytes.fromhex(signature_hex)
+    except (TypeError, ValueError):
+        return False
+    if len(sig) != size:
+        return False
+    tail = (bytes.fromhex("3031300d060960864801650304020105000420")
+            + hashlib.sha256(message).digest())
+    want = b"\x00\x01" + b"\xff" * (size - len(tail) - 3) + b"\x00" + tail
+    return pow(int.from_bytes(sig, "big"), 65537, UPDATE_KEY).to_bytes(size, "big") == want
+
+
+def read_manifest(data):
+    """update.json as (build, sha256) if it is genuine, else None."""
+    try:
+        d = json.loads(data)
+        build, digest = d["build"], d["sha256"]
+        if type(build) is int and re.fullmatch(r"[0-9a-f]{64}", digest) and signature_ok(
+                f"NorisVue update {build} {digest}".encode(), d["signature"]):
+            return build, digest
+    except (ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def file_sha256(path):
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def waiting_update(folder):
+    """The build downloaded and ready in `folder`, checked again; 0 if none."""
+    try:
+        with open(os.path.join(folder, "updates", "update.json"), "rb") as fh:
+            m = read_manifest(fh.read(65536))
+        if m and file_sha256(os.path.join(folder, "updates", "NorisVue.exe")) == m[1]:
+            return m[0]
+    except OSError:
+        pass
+    return 0
+
+
+def fetch_update(folder, current):
+    """Download a build newer than `current`. Returns the build now waiting,
+    or 0. Raises OSError when the website or the disk fails."""
+    ask = lambda name: urllib.request.Request(
+        UPDATE_URL + name, headers={"Cache-Control": "no-cache", "User-Agent": "NorisVue"})
+    with urllib.request.urlopen(ask("update.json"), timeout=30) as r:
+        data = r.read(65536)
+    m = read_manifest(data)
+    waiting = waiting_update(folder)
+    if not m or m[0] <= max(current, waiting):
+        return waiting if waiting > current else 0
+    build, digest = m
+    updates = os.path.join(folder, "updates")
+    os.makedirs(updates, exist_ok=True)
+    part = os.path.join(updates, "download.part")
+    try:
+        size = 0
+        with urllib.request.urlopen(ask(f"NorisVue-build-{build}.exe"), timeout=60) as r, \
+                open(part, "wb") as fh:
+            while chunk := r.read(1 << 18):
+                size += len(chunk)
+                if size > UPDATE_MAX:
+                    raise OSError("the update is too large")
+                fh.write(chunk)
+        if file_sha256(part) != digest:
+            raise OSError("the update did not arrive whole")
+        os.replace(part, os.path.join(updates, "NorisVue.exe"))
+        with open(os.path.join(updates, "update.json"), "wb") as fh:
+            fh.write(data)
+    finally:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+    return build
+
+
+def apply_update(folder, current):
+    """Put the waiting build, if any, in this app's place. Call it before
+    anything else runs, with no other copy open. True if it took over."""
+    exe = os.path.abspath(sys.executable)
+    old = os.path.join(folder, "NorisVue.old.exe")
+    new = os.path.join(folder, "updates", "NorisVue.exe")
+    if waiting_update(folder) <= current:
+        return False
+    try:
+        os.replace(exe, old)              # Windows lets a running .exe be renamed
+    except OSError:
+        return False
+    try:
+        os.replace(new, exe)
+        # Without this, a one-file app started by another shares its unpacked files.
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+        subprocess.Popen([exe] + sys.argv[1:], env=env, cwd=folder)
+        return True
+    except OSError:                       # put things back and open as usual
+        try:
+            os.replace(old, exe)
+        except OSError:
+            pass
+        return False
+
+
+def hold_app_mutex():
+    """Mark the app as open. (handle, was another copy already open)"""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateMutexW.restype = ctypes.c_void_p
+    k.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+    k.CloseHandle.argtypes = (ctypes.c_void_p,)
+    ctypes.set_last_error(0)
+    handle = k.CreateMutexW(None, 0, APP_MUTEX)
+    # 183: it exists already; no handle: another user's copy holds it.
+    return handle, not handle or ctypes.get_last_error() == 183
+
+
+def self_test():
+    """Open the sign-in screen briefly: 0 if it works. For build_installer.bat,
+    so a build that cannot open is never sent out as an update."""
+    failed = []
+    try:
+        app = SetupApp()
+        app.report_callback_exception = lambda *e: failed.append(e)
+        app.after(4000, app.destroy)
+        app.mainloop()
+        return 1 if failed or not build_number() else 0
+    except Exception:
+        return 1
 
 
 def local_ip():
@@ -958,6 +1211,97 @@ def stop_streamer(stream):
     time.sleep(1)                             # let go of the files being written
 
 
+# ==================================================== a camera's IP address
+# The address is written in the camera's scripts on this PC, start_<stream>.bat
+# and record_<stream>.bat. When it is changed on the website (Cameras > Edit),
+# the scripts follow within a minute, while NorisVue is open and signed in.
+ADDR_EVERY_S = 60
+ADDR_RETRY_S = 300    # an address that did not answer is tried again this often
+ADDR_FILE    = os.path.join(os.path.dirname(SESSION_FILE), "addresses.json")
+ADDR_IN_BAT  = re.compile(rb'(-i\s+"rtsp://(?:[^"/@]*@)?)([^":/@]+)')
+
+
+def clean_address(text):
+    """An IP address or host name, or None. It goes into scripts that run with
+    full rights, so nothing else may get through."""
+    text = (text or "").strip()
+    if re.fullmatch(r"[\d.]+", text):
+        try:
+            return str(ipaddress.IPv4Address(text))
+        except ValueError:
+            return None
+    ok = re.fullmatch(r"(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+                      r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*", text)
+    return text if ok else None
+
+
+def is_private_ip(text):
+    try:
+        return ipaddress.IPv4Address(text).is_private
+    except ValueError:
+        return False
+
+
+def url_address(url):
+    return urlsplit(url).hostname or ""
+
+
+def with_address(url, address):
+    """The camera's rtsp:// address with another IP in it."""
+    return re.sub(r"^(rtsp://(?:[^/@]*@)?)[^:/]+", lambda m: m[1] + address, url)
+
+
+def camera_answers(ffmpeg, url):
+    """None if video arrives from `url`, else what is wrong, in a few words."""
+    _rc, out = run([ffmpeg, "-hide_banner", "-rtsp_transport", "tcp", "-i", url,
+                    "-t", "1", "-f", "null", "-"], timeout=25)
+    if re.search(r"Video:\s*\w+", out):
+        return None
+    if re.search(r"\b401 Unauthorized", out):
+        return "the username or password is wrong there"
+    if re.search(r"\b404 Not Found", out):
+        return "that device has no such channel"
+    return "no camera answered"
+
+
+def change_address(root, stream, address):
+    """Point a camera's live stream and recorder on this PC at `address`, and
+    restart them. Its login, channel and recordings stay. Raises OSError, with
+    the old scripts running again, if they can't be changed."""
+    new = {}
+    for bat in (os.path.join(root, f"start_{stream}.bat"), rec_script(root, stream)):
+        if os.path.isfile(bat):
+            with open(bat, "rb") as fh:
+                old = fh.read()
+            text, n = ADDR_IN_BAT.subn(lambda m: m[1] + address.encode(), old)
+            if not n:
+                raise OSError(f"no camera address found in {bat}")
+            new[bat] = (old, text)
+    # Stopped first: cmd reads a running script from the disk as it goes.
+    stop_streamer(stream)
+    if rec_script(root, stream) in new:
+        stop_recorder(stream)
+    done = []
+    try:
+        for bat, (_old, text) in new.items():
+            done.append(bat)
+            with open(bat, "wb") as fh:
+                fh.write(text)
+    except OSError:
+        for bat in done:
+            try:
+                with open(bat, "wb") as fh:
+                    fh.write(new[bat][0])
+            except OSError:
+                pass
+        raise
+    finally:
+        for bat in new:
+            vbs = os.path.splitext(bat)[0] + ".vbs"
+            subprocess.Popen(["wscript.exe", vbs] if os.path.isfile(vbs)
+                             else ["cmd", "/c", bat], creationflags=NO_WINDOW)
+
+
 # ======================================================= website playback
 # The website's Playback page cannot reach this PC, so it leaves a request:
 # POST /playback/start queues a job naming the camera's stream with "_pb"
@@ -968,22 +1312,43 @@ def stop_streamer(stream):
 # camera's live stream goes, under the "_pb" name.
 #
 # The footage comes from this PC's recordings when they cover the moment,
-# else from the recorder's own disk, as the Playback tab does. It is encoded
-# like the live stream (720p H.264, which every browser plays whatever the
-# camera sends) on at most PB_THREADS threads, so live never starves. Each
+# else from the recorder's own disk, as the Playback tab does. Recordings in
+# H.264, which every browser plays, are sent as the camera made them: that
+# takes almost no CPU, so a busy PC still sends them in real time. Anything
+# else (H.265, or more than RELAY_COPY_KBPS) is encoded to 720p H.264 on at
+# most PB_THREADS threads, so live never starves. Each
 # request plays for as long as it asks (5 minutes from the website); asking
 # again for the same camera, at another moment, replaces it.
 RELAY_POLL_S = 2      # how often to ask the website for new requests
+RESUME_RETRY_S = 10   # how often to retry signing in by itself when offline
 RELAY_MAX    = 4      # most website playbacks at once; the oldest ends first
 # And so the website's Playback page can show what can be played, the relay
 # tells it every RELAY_REPORT_S which times this PC holds for each camera:
 # POST /playback/recordings, as spans of unbroken recording on this PC's clock.
 RELAY_REPORT_S = 60
 REC_SPAN_GAP_S = 15   # files closer than this make one unbroken span
-RELAY_VIDEO  = ["-vf", "scale=-2:720",                 # as the live stream
-                "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-                "-bf", "0", "-b:v", "2000k", "-maxrate", "2000k", "-bufsize", "4000k",
-                "-g", "50", "-keyint_min", "50", "-sc_threshold", "0"]
+# The first seconds are sent at once, so the picture starts sooner and has some
+# in hand against stutter. The streaming server keeps only its last 7 pieces of
+# video, often 2 s each: much more than this and the start would be lost.
+RELAY_BURST_S = 12
+RELAY_COPY_KBPS = 3000   # recordings above this are too heavy to send as they are
+# Constant quality, so a still scene takes far less than the cap, and a key
+# frame every 4 s: fewer, longer pieces for a viewer on a slow network.
+RELAY_VIDEO  = ["-vf", "scale=-2:720",
+                "-c:v", "libx264", "-preset", "veryfast",
+                "-bf", "0", "-crf", "25", "-maxrate", "1500k", "-bufsize", "3000k",
+                "-g", "250", "-sc_threshold", "0",
+                "-force_key_frames", "expr:gte(t,n_forced*4)"]
+
+
+def can_copy(ffmpeg, recording):
+    """Can this recording, from list_recordings, go to a browser as it is?"""
+    start, end, path, size = recording
+    secs = (end - start).total_seconds()
+    if secs <= 0 or size * 8 / secs > RELAY_COPY_KBPS * 1000:
+        return False
+    _rc, out = run([ffmpeg, "-hide_banner", "-i", path], timeout=15)
+    return re.search(r"Video: h264\b", out) is not None
 
 
 def recording_spans(files):
@@ -1007,6 +1372,7 @@ class PlaybackRelay:
 
     def __init__(self, app):
         self.app = app
+        self.burst = False            # can this ffmpeg send the start at once?
         self.procs = {}               # "_pb" stream name -> (Popen, log file)
         self.lock = threading.Lock()
         self.ev = threading.Event()   # set: the current thread should end
@@ -1019,6 +1385,7 @@ class PlaybackRelay:
         self.thread = threading.Thread(target=self._loop, args=(self.ev,), daemon=True)
         self.thread.start()
         threading.Thread(target=self._report_loop, args=(self.ev,), daemon=True).start()
+        threading.Thread(target=self._address_loop, args=(self.ev,), daemon=True).start()
 
     def stop(self):
         """Stop taking requests and end every playback this PC is sending."""
@@ -1042,7 +1409,8 @@ class PlaybackRelay:
                         self.app.log("… Website playback needs ffmpeg: install it on "
                                      "the “Add camera” tab", "warn")
                     continue
-                old_ff = (ffmpeg_major(ff) or 99) < 5
+                major = ffmpeg_major(ff) or 99
+                old_ff, self.burst = major < 5, major >= 7
             st, resp = self.app._api("GET", "/playback/jobs", timeout=15)
             if st != 200:
                 if st not in said:            # say each kind of failure once
@@ -1091,6 +1459,73 @@ class PlaybackRelay:
                 self.app.log(f"… The website could not be told what is recorded: {why}",
                              "warn")
 
+    def _address_loop(self, ev):
+        """Follow camera addresses changed on the website."""
+        tried = {}                            # (stream, address) -> when it last failed
+        wait = 3
+        while not ev.wait(wait):
+            wait = ADDR_EVERY_S
+            if not self.app.token or self.app.busy or not is_admin():
+                continue
+            try:
+                self._follow_addresses(tried)
+            except Exception as e:            # never let it end the thread
+                self.app.log(f"… Could not check camera addresses: {e}", "warn")
+
+    def _follow_addresses(self, tried):
+        root = self._root()
+        local = find_local_cameras(root)
+        st, resp = self.app._api("GET", "/cameras") if local else (0, {})
+        if st != 200:
+            return
+        rows = {c.get("stream_name"): c for c in resp.get("data") or []}
+        try:
+            with open(ADDR_FILE, encoding="utf-8") as fh:
+                seen = dict(json.load(fh))
+        except (OSError, ValueError, TypeError):
+            seen = {}
+        before = dict(seen)
+        for cam in local:
+            stream, now = cam["stream"], url_address(cam["url"])
+            want = clean_address((rows.get(stream) or {}).get("camera_ip"))
+            # Only an address on a private network: the camera's password is
+            # sent to it, and the website should not be able to send that out.
+            if not want or not is_private_ip(want):
+                continue
+            if want == now:
+                seen[stream] = want
+                continue
+            if time.monotonic() - tried.get((stream, want), -ADDR_RETRY_S) < ADDR_RETRY_S:
+                continue
+            ff = self.app.ffmpeg or find_ffmpeg()
+            if ff is None:
+                return
+            # Not changed on the website since last time: then this PC may be
+            # the one that is right, unless its own address is dead.
+            if seen.get(stream) in (None, want) and camera_answers(ff, cam["url"]) is None:
+                tried[(stream, want)] = time.monotonic()
+                continue
+            first = (stream, want) not in tried
+            why = camera_answers(ff, with_address(cam["url"], want))
+            if why:
+                tried[(stream, want)] = time.monotonic()
+                if first:
+                    self.app.log(f"… {cam['name']}: the website says {want}, but {why}. "
+                                 f"Staying on {now}; trying again every few minutes.", "warn")
+                continue
+            if self.app.busy:
+                break
+            with self.app.addr_lock:
+                change_address(root, stream, want)
+            seen[stream] = want
+            self.app.log(f"✔ {cam['name']} moved from {now} to {want}, as set on the "
+                         "website", "ok")
+            self.app.address_changed()
+        if seen != before:
+            os.makedirs(os.path.dirname(ADDR_FILE), exist_ok=True)
+            with open(ADDR_FILE, "w", encoding="utf-8") as fh:
+                json.dump(seen, fh)
+
     def _recorded(self):
         """This PC's cameras, as POST /playback/recordings takes them."""
         root, f, now = self._root(), "%Y-%m-%d %H:%M:%S", datetime.now()
@@ -1132,15 +1567,15 @@ class PlaybackRelay:
             dur = max(30, min(3600, int(job.get("duration") or 300)))
         except (TypeError, ValueError):
             return
-        src, frm = self._source(root, cam, when, dur, job.get("rtsp_url"), old_ff)
+        src, frm, video = self._source(root, cam, when, dur, job.get("rtsp_url"),
+                                       ff, old_ff)
         if src is None:
             self.app.log(f"… Website playback: nothing recorded for {cam['name']} "
                          f"at {when:%d %b %Y, %H:%M:%S}", "warn")
             return
         out = self._output(root, cam["stream"], name)
         cmd = [ff, "-hide_banner", "-nostats", "-loglevel", "warning", *src,
-               "-t", str(dur), "-map", "0:v:0", *RELAY_VIDEO,
-               "-threads", str(PB_THREADS), "-an", *out]
+               "-t", str(dur), "-map", "0:v:0", *video, "-an", *out]
         logs = os.path.join(root, "logs")
         os.makedirs(logs, exist_ok=True)
         with self.lock:
@@ -1159,9 +1594,11 @@ class PlaybackRelay:
         self.app.log(f"▶ Website playback: {cam['name']} from "
                      f"{when:%d %b %Y, %H:%M:%S}, from {frm}", "ok")
 
-    def _source(self, root, cam, when, dur, job_url, old_ff):
-        """ffmpeg's input arguments for `dur` seconds from `when`, and where
-        the footage comes from; (None, "") if there is none."""
+    def _source(self, root, cam, when, dur, job_url, ff, old_ff):
+        """ffmpeg's input arguments for `dur` seconds from `when`, where the
+        footage comes from, and its arguments for the video; (None, "", [])
+        if there is none."""
+        encode = [*RELAY_VIDEO, "-threads", str(PB_THREADS)]
         files = list_recordings(rec_folder(root, cam["stream"]))
         at = min(when, datetime.now() - timedelta(seconds=REC_LAG_S))   # not on disk yet
         pick = pick_recording(files, at)
@@ -1173,9 +1610,9 @@ class PlaybackRelay:
             if url:
                 return (["-re", "-rtsp_transport", "tcp",
                          "-stimeout" if old_ff else "-timeout", "15000000",
-                         "-fflags", "+genpts", "-i", url], "the recorder")
+                         "-fflags", "+genpts", "-i", url], "the recorder", encode)
             if pick is None:
-                return None, ""
+                return None, "", []
             # No recorder to ask: the next thing this PC recorded.
         i, offset = pick
         # The recordings from that moment on, played one after another.
@@ -1189,7 +1626,13 @@ class PlaybackRelay:
         lst = os.path.join(tempfile.gettempdir(), f"norisvue_{cam['stream']}_pb.ffconcat")
         with open(lst, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
-        return ["-re", "-f", "concat", "-safe", "0", "-i", lst], "this PC's recordings"
+        # Sent as it is, playback starts at the key frame before the moment
+        # asked for: a few seconds early at most.
+        video = ["-c:v", "copy"] if can_copy(ff, files[i]) else encode
+        pace = (["-readrate", "1", "-readrate_initial_burst", str(RELAY_BURST_S)]
+                if self.burst else ["-re"])
+        return ([*pace, "-f", "concat", "-safe", "0", "-i", lst],
+                "this PC's recordings", video)
 
     def _output(self, root, stream, name):
         """Where the playback goes: the server the camera's live stream is
@@ -2590,6 +3033,7 @@ class SetupApp(tk.Tk):
         self.token = None
         self.refresh_tok = None   # renews self.token, which lasts only 15 minutes
         self.auth_lock = threading.Lock()
+        self.addr_lock = threading.Lock()     # one camera's scripts changed at a time
         self.user = {}
         self.dvrs = []
         self.added = []
@@ -2650,6 +3094,25 @@ class SetupApp(tk.Tk):
         self.after(4000, self._reveal)    # shown by now, whatever happens
         self.after(100, self._drain)
         self.after(1000, self._clock_tick)
+        if install_folder() and build_number():
+            threading.Thread(target=self._update_loop, daemon=True).start()
+
+    def _update_loop(self):
+        """Fetch new builds quietly in the background, for as long as it runs."""
+        folder, current, told = install_folder(), build_number(), 0
+        time.sleep(UPDATE_FIRST_S)
+        while True:
+            try:
+                build = fetch_update(folder, current)
+                if build > told:
+                    told = build
+                    self.log("✔ An update is ready. It will be used the next time "
+                             "you open NorisVue.", "ok")
+                    self.after(0, lambda: self.title(
+                        f"{APP_TITLE}  —  update ready for the next time you open it"))
+            except Exception:
+                pass                  # offline, or the website is busy: ask again later
+            time.sleep(UPDATE_EVERY_S)
 
     def stop_all_video(self):
         """Never leave a preview or playback ffmpeg behind."""
@@ -2658,6 +3121,23 @@ class SetupApp(tk.Tk):
         self._pb_kill()
 
     def _on_close(self):
+        # Closing ends the website's playback of this PC's cameras: say so.
+        if (self.token and self.login_cv is None
+                and find_local_cameras(self.relay._root())):
+            keep = messagebox.askyesnocancel(
+                "Close NorisVue",
+                "Keep NorisVue running so playback works on the website?\n\n"
+                "Yes: minimise it and keep playback working.\n"
+                "No: close it. Live view and recording carry on, but footage can't "
+                "be played on the website until NorisVue is opened again.")
+            if keep is None:
+                return
+            if keep:
+                if not self.busy:             # no pictures drawn for nobody
+                    self.show_tab("add")
+                    self.stop_preview()
+                self.iconify()
+                return
         self.relay.stop()
         self.stop_all_video()
         self.destroy()
@@ -2826,11 +3306,17 @@ class SetupApp(tk.Tk):
                 if not rt:
                     return st, resp
                 st2, r2 = api("POST", "/refresh", {"refresh_token": rt})
+                if st2 == 401:                # another open copy may have renewed it
+                    kept = load_session()
+                    if kept and kept != rt:
+                        rt = kept
+                        st2, r2 = api("POST", "/refresh", {"refresh_token": rt})
                 data = r2.get("data") or {}
                 if st2 != 200 or not data.get("access_token") or self.token != token:
                     return st, resp           # expired, or signed out meanwhile
                 self.token = data["access_token"]
                 self.refresh_tok = data.get("refresh_token") or rt
+                save_session(self.refresh_tok)
             token = self.token
         if not token:
             return st, resp
@@ -3144,13 +3630,9 @@ class SetupApp(tk.Tk):
             data = resp.get("data") or {}
             token = data.get("access_token")
             if st == 200 and token:
-                self.token = token
-                self.refresh_tok = data.get("refresh_token")
-                self.user = data.get("user") or {}
-                st2, r2 = self._api("GET", "/dvrs")
-                self.dvrs = (r2.get("data") or []) if st2 == 200 else []
-                self.relay.start()
-                self.after(0, lambda: self._switch(self.screen_main))
+                with self.auth_lock:
+                    self._signed_in(data)
+                self._enter()
             else:
                 msg = resp.get("message") or "Sign in failed"
                 self.after(0, lambda: (
@@ -3158,6 +3640,61 @@ class SetupApp(tk.Tk):
                     self.btn_login.set_text("Sign in"),
                     self.btn_login.set_enabled(True),
                 ))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _signed_in(self, data):
+        """Take the website's answer to a sign-in (self.auth_lock held)."""
+        self.token = data["access_token"]
+        self.refresh_tok = data.get("refresh_token")
+        self.user = data.get("user") or {}
+        save_session(self.refresh_tok)
+
+    def _enter(self):
+        """Signed in: answer the website's playback and open the workspace."""
+        self.relay.start()                    # first: a viewer may be waiting
+        st, resp = self._api("GET", "/dvrs")
+        self.dvrs = (resp.get("data") or []) if st == 200 else []
+        self.after(0, lambda: self._switch(self.screen_main))
+
+    def resume(self):
+        """Carry on with the sign-in kept from last time, if there is one, so
+        playback works again after a restart with nobody at the PC. Keeps
+        trying while the internet is not up yet; signing in by hand wins."""
+        if not load_session():
+            return
+        self.login_msg.configure(text="Signing you in…")
+
+        def say(text):
+            if self.login_cv is not None and not self.token:
+                self.login_msg.configure(text=text)
+
+        def work():
+            try:
+                while not self.token:
+                    with self.auth_lock:
+                        kept = load_session()
+                        if self.token or not kept:
+                            return
+                        st, resp = api("POST", "/refresh", {"refresh_token": kept})
+                        data = resp.get("data") or {}
+                        if st == 200 and data.get("access_token"):
+                            if self.token:    # signed in by hand meanwhile
+                                return
+                            self._signed_in(data)
+                            break
+                        if st == 401:         # ended: 14 days unused, or a new password
+                            save_session(None)
+                    if st == 401:
+                        self.after(0, lambda: say("Please sign in again."))
+                        return
+                    self.after(0, lambda: say("Can't reach the website. Trying again…"))
+                    time.sleep(RESUME_RETRY_S)
+                else:
+                    return
+                self._enter()
+            except (RuntimeError, tk.TclError):
+                pass                          # the window was closed meanwhile
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -3245,6 +3782,7 @@ class SetupApp(tk.Tk):
             threading.Thread(target=api, args=("POST", "/logout", {"refresh_token": rt}),
                              daemon=True).start()
         self.token = None
+        save_session(None)
         self.user = {}
         self.dvrs = []
         self.added = []
@@ -3787,6 +4325,9 @@ class SetupApp(tk.Tk):
         # cameras per page, refresh.
         self.grid_back = Btn(bar, "◀  All cameras", self._grid_all, kind="ghost", small=True)
         # Beside "All cameras" while one camera is enlarged.
+        self.grid_ip = Btn(bar, "Change IP",
+                           lambda: self.grid_focus and self.change_camera_ip(self.grid_focus),
+                           kind="ghost", small=True)
         self.grid_remove = Btn(bar, "Remove camera",
                                lambda: self.grid_focus and self.remove_camera(self.grid_focus),
                                kind="danger", small=True)
@@ -3831,6 +4372,7 @@ class SetupApp(tk.Tk):
         self.grid_nav.pack_forget()
         self.grid_back.pack_forget()
         self.grid_remove.pack_forget()
+        self.grid_ip.pack_forget()
         if not self.ffmpeg:
             self._grid_need_ffmpeg()
             return
@@ -3847,7 +4389,7 @@ class SetupApp(tk.Tk):
             self._set_sites(cams)
             self._grid_title()
             how = ("Double-click one to enlarge it." if self._is_viewer() else
-                   "Double-click one to enlarge it, right-click it to remove it.")
+                   "Double-click one to enlarge it, right-click it to change its IP or remove it.")
             self.grid_sub.configure(text=f"{note}  {how}")
             self.update_idletasks()
             self._grid_layout()
@@ -3945,10 +4487,13 @@ class SetupApp(tk.Tk):
         if self.grid_focus:
             self.grid_back.pack(side="left", padx=(0, 10), before=self.grid_sizes)
             if not self._is_viewer():
+                if (self.grid_focus.get("url") or "").lower().startswith("rtsp://"):
+                    self.grid_ip.pack(side="left", padx=(0, 10), before=self.grid_sizes)
                 self.grid_remove.pack(side="left", padx=(0, 10), before=self.grid_sizes)
         else:
             self.grid_back.pack_forget()
             self.grid_remove.pack_forget()
+            self.grid_ip.pack_forget()
 
         cams = self._grid_visible()
         pages = 1
@@ -4060,17 +4605,121 @@ class SetupApp(tk.Tk):
 
     # ------------------------------------------------ removing a camera
     def _grid_menu(self, e, cam):
-        """Right-click a camera: offer to remove it."""
+        """Right-click a camera: offer to change its address or remove it."""
         if self._is_viewer() or self.busy:
             return
         m = tk.Menu(self, tearoff=0, bg=PANEL, fg=TEXT, activebackground=PRIMARY,
                     activeforeground="#ffffff", relief="flat", bd=0, font=F_SM)
+        if (cam.get("url") or "").lower().startswith("rtsp://"):     # set up on this PC
+            m.add_command(label="Change IP address…",
+                          command=lambda: self.change_camera_ip(cam))
         m.add_command(label=f"Remove “{cam['name']}”…",
                       command=lambda: self.remove_camera(cam))
         try:
             m.tk_popup(e.x_root, e.y_root)
         finally:
             m.grab_release()
+
+    def address_changed(self):
+        """A camera has a new address: show it from there. Any thread."""
+        def refresh():
+            if self.login_cv is not None:
+                return
+            if self.tab == "preview":
+                self._grid_refresh()
+            elif self.tab == "playback":
+                self._pb_load_cams()
+        try:
+            self.after(0, refresh)
+        except (RuntimeError, tk.TclError):
+            pass                              # the window was closed meanwhile
+
+    def change_camera_ip(self, cam):
+        """Ask for a camera's new IP address, check it, and use it here and on
+        the website. Login, channel, name and recordings stay the same."""
+        if self.busy:
+            return
+        name, old = cam.get("name") or "this camera", url_address(cam["url"])
+        if not is_admin():
+            messagebox.showwarning(
+                "Administrator needed",
+                "Changing a camera's address needs administrator rights.\n\n"
+                "Close NorisVue, right-click it and choose “Run as administrator”.")
+            return
+        text = simpledialog.askstring(
+            "Change IP address", f"New IP address for “{name}”:", initialvalue=old, parent=self)
+        if text is None or text.strip() == old:
+            return
+        new = clean_address(text)
+        if not new:
+            messagebox.showerror("Change IP address",
+                                 f"“{text.strip()}” is not an IP address.\n\n"
+                                 "It should look like 192.168.0.12.")
+            return
+        root, stream = self._save_root(), cam["stream"]
+        self._lock(True)
+        self.status(f"Checking {new}…", ACCENT)
+
+        def after(fn):
+            try:
+                self.after(0, fn)
+            except (RuntimeError, tk.TclError):
+                pass                          # the window was closed meanwhile
+
+        def check():
+            ff = self.ffmpeg or find_ffmpeg()
+            why = camera_answers(ff, with_address(cam["url"], new)) if ff else None
+            after(lambda: checked(why))
+
+        def checked(why):
+            if why and not messagebox.askyesno(
+                    "Change IP address",
+                    f"At {new}, {why}.\n\nUse this address anyway?",
+                    icon="warning", default="no"):
+                self._lock(False)
+                self.status("Address not changed", MUTED)
+                return
+            self.status(f"Moving {name} to {new}…", ACCENT)
+            threading.Thread(target=move, daemon=True).start()
+
+        def move():
+            problem = site = None
+            try:
+                with self.addr_lock:
+                    change_address(root, stream, new)
+                self.log(f"✔ {name} moved from {old} to {new}", "ok")
+                st, resp = self._api("GET", "/cameras")
+                row = next((c for c in resp.get("data") or []
+                            if c.get("stream_name") == stream), None) if st == 200 else None
+                if row:
+                    keep = ("name", "channel_no", "stream_type", "stream_name",
+                            "location", "enabled")
+                    st, resp = self._api("PUT", f"/cameras/{row['id']}",
+                                         {**{k: row.get(k) for k in keep}, "camera_ip": new})
+                if st != 200:
+                    site = website_problem(st, resp)[0]
+                    self.log(f"… The website still shows {old}: {site}", "warn")
+            except Exception as e:
+                problem = str(e)
+                self.log(f"✖ {name}: address not changed: {e}", "bad")
+            after(lambda: finish(problem, site))
+
+        def finish(problem, site):
+            self._lock(False)
+            if problem:
+                self.status("Address not changed", BAD)
+                messagebox.showerror("Change IP address",
+                                     f"The address could not be changed.\n\n{problem}")
+                return
+            self.status(f"{name} is now at {new}", OK)
+            self.address_changed()
+            if site:
+                messagebox.showwarning(
+                    "Change IP address",
+                    f"{name} now uses {new} on this PC, but the website still shows "
+                    f"{old}.\n\n{site}")
+
+        threading.Thread(target=check, daemon=True).start()
 
     def remove_camera(self, cam):
         """Take a camera off the account and, when it is set up on this PC,
@@ -4276,6 +4925,7 @@ class SetupApp(tk.Tk):
         self.pb_rec_info = tk.Label(rec, text="", bg=PANEL, fg=MUTED, font=F_SM,
                                     anchor="w")
         self.pb_rec_info.pack(side="left", fill="x", expand=True, padx=(16, 0))
+
 
         # ---- controls, along the bottom
         ctl = tk.Frame(page, bg=BG)
@@ -5637,7 +6287,14 @@ if __name__ == "__main__":
     if os.name != "nt":
         print("This tool is for Windows.")
         sys.exit(1)
+    if "--self-test" in sys.argv:
+        sys.exit(self_test())
+    mutex, already_open = hold_app_mutex()
+    home = install_folder()
+    if home and not already_open and apply_update(home, build_number()):
+        sys.exit(0)
     app = SetupApp()
+    app.resume()
     try:
         app.mainloop()
     finally:

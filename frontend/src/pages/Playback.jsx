@@ -126,23 +126,61 @@ function Timeline({ date, time, onPick, spans }) {
 
 // How long the player waits for the site PC to start sending: it checks for
 // requests every 2 s, then needs a moment to open the recordings.
-const WAIT_MS = 1500
-const WAIT_TRIES = 30                     // 45 s in all
+const WAIT_MS = 700
+const WAIT_MAX_MS = 45000
+// A picture that stands still this long, with more footage expected, is
+// asked for again from where it stopped.
+const STALL_MS = 10000
+// When a clip has this little left, the next part is asked for, so it is there
+// in time. Not sooner: the server would drop its start before it is played.
+const NEXT_SECS = 3
+
+/** Which clip an address is sending right now, as { pre, n }: the name its
+ *  pieces share and the first one's number. Null while it sends nothing. Every
+ *  clip of a camera uses the same address, so this tells a new one from the
+ *  one before. */
+async function clipAt(url, signal) {
+  const read = async (u) => {
+    const r = await fetch(u, { cache: 'no-store', signal })
+    if (!r.ok) return [null, u]
+    const text = await r.text()
+    return [text.split('\n').map((l) => l.trim()).find((l) => l && l[0] !== '#') || null, r.url]
+  }
+  try {
+    let [entry, from] = await read(url)
+    if (entry && /\.m3u8(\?|$)/.test(entry)) [entry] = await read(new URL(entry, from).href)
+    const m = entry && entry.split('?')[0].match(/^(.*?)(\d+)\.\w+$/)
+    return m ? { pre: m[1], n: +m[2] } : null
+  } catch {
+    return null
+  }
+}
+const isNewClip = (now, old) => !!now && (!old || now.pre !== old.pre || now.n < old.n)
 
 /* On-demand HLS player (recorded video — not pinned to the live edge).
+   `old` is the clip the address was sending before this one was asked for.
    onTime(seconds) says how far into the clip the picture is, as it plays,
-   pauses or is dragged. */
-function PlaybackPlayer({ src, onTime }) {
+   pauses or is dragged. onSoon(seconds) says where the clip will end, just
+   before it does. onEnd(picture) says the clip has played out, or was
+   cut off, and gives its last picture. */
+function PlaybackPlayer({ src, old, poster, onTime, onSoon, onEnd }) {
   const videoRef = useRef(null)
-  const hlsRef = useRef(null)
   const onTimeRef = useRef(onTime)
+  const onSoonRef = useRef(onSoon)
+  const onEndRef = useRef(onEnd)
   onTimeRef.current = onTime
+  onSoonRef.current = onSoon
+  onEndRef.current = onEnd
   const [state, setState] = useState('loading')
 
   useEffect(() => {
     const video = videoRef.current
     if (!video || !src) { setState('error'); return }
     let dead = false
+    let hls = null
+    let retry = null
+    let lost = false                      // the site PC has stopped sending
+    const abort = new AbortController()
     setState('loading')
 
     // The player's timeline starts with the clip: its first position is the
@@ -157,62 +195,110 @@ function PlaybackPlayer({ src, onTime }) {
     }
     video.addEventListener('timeupdate', tick)
     video.addEventListener('seeked', tick)
-    let tries = 0
-    let retry = null
 
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        lowLatencyMode: false,
-        startPosition: 0,                 // from the moment asked for, not near the end
-        maxBufferLength: 30,
-        fragLoadingMaxRetry: 6,
-        manifestLoadingMaxRetry: 8,
-        manifestLoadingRetryDelay: 700,
-        enableWorker: true,
-      })
-      hlsRef.current = hls
-      hls.loadSource(src)
-      hls.attachMedia(video)
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (dead) return
-        video.play().then(() => setState('playing')).catch(() => setState('playing'))
-      })
-      hls.on(Hls.Events.ERROR, (_e, data) => {
-        if (!data.fatal || dead) return
-        // Until the site PC starts sending, the streaming server answers 404,
-        // which hls.js does not ask again for: keep asking, for a while.
-        const noPlaylistYet = [Hls.ErrorDetails.MANIFEST_LOAD_ERROR,
-          Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT, Hls.ErrorDetails.MANIFEST_PARSING_ERROR].includes(data.details)
-        if (noPlaylistYet) {
-          if (++tries > WAIT_TRIES) { setState('error'); return }
-          retry = setTimeout(() => { if (!dead) hls.loadSource(src) }, WAIT_MS)
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError()
-        else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad()
-        else setState('error')
-      })
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = src
-      video.addEventListener('loadedmetadata', () =>
-        video.play().then(() => setState('playing')).catch(() => setState('playing')))
-      video.addEventListener('error', () => setState('error'))
-    } else {
-      setState('error')
+    let over = false
+    const finish = () => {
+      if (over || dead) return
+      over = true
+      let picture = null                  // kept on screen until the next part comes
+      try {
+        const c = document.createElement('canvas')
+        c.width = video.videoWidth; c.height = video.videoHeight
+        c.getContext('2d').drawImage(video, 0, 0)
+        picture = c.toDataURL('image/jpeg', 0.8)
+      } catch { /* then there is none */ }
+      onEndRef.current?.(picture)
     }
+    video.addEventListener('ended', finish)
+
+    // Has the picture stopped although nobody paused it?
+    let pos = 0
+    let since = Date.now()
+    let soon = false
+    const watch = setInterval(() => {
+      if (lost && !soon && base !== null && !video.paused && video.buffered.length) {
+        const end = video.buffered.end(video.buffered.length - 1)
+        if (end - video.currentTime <= NEXT_SECS) { soon = true; onSoonRef.current?.(end - base) }
+      }
+      if (base === null || video.paused || video.currentTime !== pos) {
+        pos = video.currentTime; since = Date.now()
+      } else if (Date.now() - since > (lost ? 900 : STALL_MS)) finish()
+    }, 300)
+
+    const play = () => video.play().catch(() => {}).then(() => { if (!dead) setState('playing') })
+
+    const open = () => {
+      if (Hls.isSupported()) {
+        hls = new Hls({
+          lowLatencyMode: false,
+          startPosition: 0,               // from the moment asked for, not near the end
+          // The server keeps only the last few seconds: fetch each piece as it
+          // comes, even while paused, so a pause never loses its place.
+          maxBufferLength: 600,
+          maxMaxBufferLength: 600,
+          maxBufferSize: 120 * 1000 * 1000,
+          fragLoadingMaxRetry: 6,
+          manifestLoadingMaxRetry: 8,
+          manifestLoadingRetryDelay: 700,
+          enableWorker: true,
+        })
+        hls.loadSource(src)
+        hls.attachMedia(video)
+        hls.on(Hls.Events.MANIFEST_PARSED, () => { if (!dead) play() })
+        hls.on(Hls.Events.LEVEL_LOADED, () => { lost = false })
+        hls.on(Hls.Events.ERROR, (_e, data) => {
+          if (dead) return
+          // No playlist any more: the clip has been sent to its end. What has
+          // arrived plays on; `watch` sees when it runs out.
+          if (data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR) lost = true
+          if (!data.fatal) return
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError()
+          else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            clearTimeout(retry)
+            retry = setTimeout(() => {
+              if (dead) return
+              if (base === null) hls.loadSource(src); else hls.startLoad()
+            }, 2000)
+          } else setState('error')
+        })
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = src
+        video.addEventListener('loadedmetadata', play)
+        video.addEventListener('error', () => { if (base === null) setState('error'); else lost = true })
+      } else {
+        setState('error')
+      }
+    }
+
+    // Until the site PC starts sending, the address answers 404, or still
+    // sends the clip before: wait for the new one.
+    const asked = Date.now()
+    const wait = async () => {
+      const now = await clipAt(src, abort.signal)
+      if (dead) return
+      if (isNewClip(now, old)) open()
+      else if (Date.now() - asked > WAIT_MAX_MS) setState('error')
+      else retry = setTimeout(wait, WAIT_MS)
+    }
+    wait()
 
     return () => {
       dead = true
+      abort.abort()
       clearTimeout(retry)
+      clearInterval(watch)
       video.removeEventListener('timeupdate', tick)
       video.removeEventListener('seeked', tick)
-      hlsRef.current?.destroy(); hlsRef.current = null
+      video.removeEventListener('ended', finish)
+      hls?.destroy()
     }
-  }, [src])
+  }, [src, old])
 
   return (
     <div className="tile" style={{ aspectRatio: '16 / 9' }}>
-      <video ref={videoRef} playsInline controls autoPlay />
+      <video ref={videoRef} playsInline controls autoPlay poster={poster || undefined} />
       {state === 'loading' && (
-        <div className="tile-msg"><div className="spinner" />Preparing footage…</div>
+        <div className="tile-msg"><div className="spinner" />{poster ? 'Loading the next part…' : 'Preparing footage…'}</div>
       )}
       {state === 'error' && (
         <div className="tile-msg">
@@ -240,14 +326,18 @@ export default function Playback() {
     return () => clearInterval(t)
   }, [])
 
-  const [src, setSrc] = useState(null)
+  const [src, setSrc] = useState(null)            // { url, old, poster, no } of the clip asked for
   const [busy, setBusy] = useState(false)
   const [waiting, setWaiting] = useState(false)   // relay is spinning up
   const [playing, setPlaying] = useState(null)    // { name, at } of the clip on screen
   const lastStream = useRef(null)
   const reqId = useRef(0)                         // ignores answers to superseded requests
+  const lastAsk = useRef(0)                       // the reqId of the newest request
   const clip = useRef(null)                       // the clip on screen, for the clock
   const shownSec = useRef(-1)                     // the second of it the clock shows
+  const urls = useRef({})                         // camera id -> its playback address, once known
+  const queued = useRef(null)                     // the next part, asked for early: { when, asked }
+  const fails = useRef(0)                         // clips in a row that broke off at once
   const screenRef = useRef(null)                  // the player box
   // What each camera's site PC has recorded, by camera id; null until known,
   // and for ever on a backend that does not report it (the page then works
@@ -291,7 +381,7 @@ export default function Playback() {
   useEffect(() => () => stopCurrent(), [])
 
   /** Takes the clip off screen; any request still in flight is ignored. */
-  const clearClip = () => { reqId.current += 1; clip.current = null; setSrc(null); setWaiting(false) }
+  const clearClip = () => { reqId.current += 1; clip.current = null; queued.current = null; setSrc(null); setWaiting(false) }
 
   /** While footage plays, the date and time follow the picture: the
    *  on-screen stamp, the clock above the timeline, its marker, and the
@@ -316,63 +406,120 @@ export default function Playback() {
     if (r.top < 0 || r.bottom > window.innerHeight) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  const view = async (d = date, t = time) => {
+  /** Asks the site PC for a clip. Gives its address, and what that address
+   *  was sending before, so as not to take that for the new clip. */
+  const ask = async (d, t) => {
+    stopCurrent()
+    const known = urls.current[cameraId]
+    let old = known ? await clipAt(known) : null
+    const { data } = await api.post('/playback/start', { camera_id: +cameraId, at: atOf(d, t) })
+    const url = data?.data?.hls_url
+    const stream = data?.data?.stream || null
+    if (url && url !== known) old = await clipAt(url)
+    if (url) urls.current[cameraId] = url
+    return { url, old, stream, message: data?.message }
+  }
+
+  /** Asks for the footage from a moment. `next` is set when it carries on
+   *  from the clip on screen: { poster, asked }, its last picture and the
+   *  request already made for it, if any. */
+  const view = async (d = date, t = time, next = null) => {
     if (!cameraId) { push('Pick a camera first', 'error'); return }
+    if (!next) fails.current = 0
     const info = rec?.[String(cameraId)]
     const ready = readyLimit()
     // A camera added less than 5 minutes ago: nothing is ready yet.
-    if (info?.oldest && ready < fromAt(info.oldest)) {
+    if (!next && info?.oldest && ready < fromAt(info.oldest)) {
       const at = new Date(fromAt(info.oldest).getTime() + READY_SECS * 1000)
       push(`Recording started at ${hhmm(fromAt(info.oldest))}. Playback is ready from ${hhmm(at)}.`, 'info')
       return
     }
     // The last 5 minutes are still being recorded: play from just before.
-    if (fromParts(d, t) > ready) {
+    if (!next && fromParts(d, t) > ready) {
       ;[d, t] = toParts(ready)
       setDate(d); setTime(t)
       push(`The last 5 minutes are not ready for playback yet. Playing from ${t}.`, 'info')
     }
     // Say so when the site PC can't help; it is still asked: the recorder
     // may hold the moment, and a report may simply be late.
-    if (info && !info.online) {
+    if (next) { /* said when it was first asked for */ }
+    else if (info && !info.online) {
       push(`The site PC last reported ${agoLabel(info.reported_ago_s)}. `
         + 'It must be on, with NorisVue open, to play footage.', 'info')
     } else if (info?.spans?.length && !isRecorded(info.spans, atOf(d, t))) {
       push('That moment is not in the site PC\'s recordings. Trying the recorder.', 'info')
     }
-    const my = ++reqId.current
-    setBusy(true); setWaiting(true); setSrc(null); stopCurrent()
-    showScreen()
+    const my = lastAsk.current = ++reqId.current
+    if (!next) { setBusy(true); setWaiting(true); setSrc(null); showScreen() }
+    queued.current = null
     try {
-      const at = atOf(d, t)
-      const { data } = await api.post('/playback/start', { camera_id: +cameraId, at })
-      const url = data?.data?.hls_url
-      const stream = data?.data?.stream || null
+      const { url, old, stream, message } = await (next?.asked || ask(d, t))
       if (my !== reqId.current) {
-        // A newer request replaced this one while it was on its way.
-        if (stream) api.post('/playback/stop', { stream }).catch(() => {})
+        // Called off while it was on its way. When a newer request took its
+        // place there is nothing to stop: both use the same stream name.
+        if (stream && reqId.current !== lastAsk.current) api.post('/playback/stop', { stream }).catch(() => {})
         return
       }
       lastStream.current = stream
       if (!url) {
-        setWaiting(false)
-        push(data?.message || 'Could not start playback for that time', 'error')
+        setWaiting(false); setSrc(null)
+        push(message || 'Could not start playback for that time', 'error')
         return
       }
       const name = cams.find((c) => String(c.id) === String(cameraId))?.name || 'Camera'
-      // Give the relay a moment to spin up ffmpeg and write first segments.
-      setTimeout(() => {
-        if (my !== reqId.current) return
-        clip.current = { name, at: fromParts(d, t) }
-        shownSec.current = -1
-        setSrc(url); setWaiting(false); setPlaying(clip.current)
-      }, 1500)
+      clip.current = { name, at: fromParts(d, t) }
+      shownSec.current = -1
+      setSrc({ url, old, poster: next?.poster, no: my }); setWaiting(false); setPlaying(clip.current)
     } catch (e) {
-      if (my === reqId.current) setWaiting(false)
+      if (my !== reqId.current) return
+      setWaiting(false); setSrc(null)
       push(e?.response?.data?.message || 'Playback request failed', 'error')
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Where the footage goes on after `secs` of the clip on screen, across any
+   *  gap in the recordings; null if there is none. */
+  const nextMoment = (secs) => {
+    const when = new Date(clip.current.at.getTime() + secs * 1000)
+    const spans = rec?.[String(cameraId)]?.spans
+    if (!spans?.length) return when
+    const at = atOf(...toParts(when))
+    const span = spans.find(([, z]) => z > at)
+    if (!span) return null
+    return span[0] > at ? fromAt(span[0]) : when
+  }
+
+  /** The clip on screen is about to run out: ask for the next part now. */
+  const queueNext = (secs) => {
+    const when = clip.current && secs >= NEXT_SECS && nextMoment(secs)
+    if (!when) return
+    const asked = ask(...toParts(when))
+    asked.catch(() => {})                 // told when it is needed: see view
+    queued.current = { when, asked }
+  }
+
+  /** The clip on screen has played out, or was cut off: carry on from where
+   *  the picture stopped. */
+  const carryOn = (poster) => {
+    if (!clip.current) return
+    const secs = Math.max(0, shownSec.current)
+    fails.current = secs < 3 ? fails.current + 1 : 0
+    if (fails.current >= 3) {
+      clearClip()
+      push('This footage keeps breaking off. Try another time, or try again shortly.', 'error')
+      return
+    }
+    const { when = nextMoment(secs), asked } = queued.current || {}
+    if (!when) {
+      clearClip()
+      push(`No more footage after ${stamp(chosen)}.`, 'info')
+      return
+    }
+    const [d, t] = toParts(when)
+    setDate(d); setTime(t)
+    view(d, t, { poster, asked })
   }
 
   /** Sets the date and time from a Date, never later than can be played. */
@@ -420,7 +567,8 @@ export default function Playback() {
             <div className="pb-screen" ref={screenRef}>
               {src ? (
                 <>
-                  <PlaybackPlayer src={src} onTime={followClip} />
+                  <PlaybackPlayer key={src.no} src={src.url} old={src.old} poster={src.poster}
+                    onTime={followClip} onSoon={queueNext} onEnd={carryOn} />
                   {playing && (
                     <div className="pb-osd">
                       <span className="osd-rec"><i />Playback</span>

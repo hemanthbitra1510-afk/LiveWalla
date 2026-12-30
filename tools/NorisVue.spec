@@ -5,12 +5,12 @@ a = Analysis(
     ['noris_setup.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('monitoring.png', '.'), ('build_number.txt', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['numpy', 'psutil', 'charset_normalizer', 'setuptools'],
     noarchive=False,
     optimize=0,
 )
@@ -36,5 +36,6 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     version='version_info.txt',
+    uac_admin=True,
     icon=['noris.ico'],
 )

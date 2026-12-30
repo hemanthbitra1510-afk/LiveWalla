@@ -21,8 +21,7 @@ echo  Installing the build tool...
 python -m pip install --quiet --upgrade pyinstaller pillow
 echo.
 echo  Building (this takes a minute)...
-python -m PyInstaller --noconfirm --onefile --windowed --clean --uac-admin --name NorisVue ^
-  --add-data "monitoring.png;." --icon noris.ico --version-file version_info.txt noris_setup.py
+python -m PyInstaller --noconfirm --clean NorisVue.spec
 
 echo.
 rem Check the build's own result: an older NorisVue.exe may already be in dist.
